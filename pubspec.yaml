@@ -53,7 +53,8 @@ dependencies:
   package_info_plus: ^9.0.1
   file_picker: ^11.0.2
   archive: ^4.0.9
-  image: ^4.8.0
+  # 4.11+ 需要 archive>=4.5（decodeLazy）；与本仓库 archive 4.0.9 不兼容
+  image: '>=4.8.0 <4.11.0'
   http: ^1.2.2
   connectivity_plus: ^6.1.4
   permission_handler: ^11.4.0

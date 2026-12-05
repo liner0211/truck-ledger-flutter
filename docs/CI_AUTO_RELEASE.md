@@ -2,6 +2,14 @@
 
 Secrets 全表见 [`MIGRATION.md`](MIGRATION.md)。日常发版见 [`BUILD_AND_DEPLOY.md`](../BUILD_AND_DEPLOY.md)。
 
+## Flutter / 依赖约束（勿随意升级）
+
+- Workflows 钉死 **Flutter `3.44.0`**（与本仓库 Android Gradle **8.14** / AGP **8.11.1**、本机调试 SDK 对齐）。`channel: stable` 若跟漂到 3.50+，会要求 Gradle 9+，勿只升 Flutter。
+- 主 App：`image` 限制为 `>=4.8.0 <4.11.0`（4.11+ 需要 `archive` 的 `decodeLazy`，与当前 `archive 4.0.9` 不兼容）。
+- 管理端：保留 `excel`（`archive` 3.x）；`image` 限制为 `>=4.3.0 <4.5.0`。**不要**再加 `dependency_overrides: archive: 4.0.9`（会同时弄坏 excel 与新版 image）。
+- iOS 无签名：仍用 `scripts/flutter_build_ios_release.sh`（`--no-codesign`）；`ios/Flutter/Release.xcconfig`（及 admin 同名文件）关闭 Release 签名校验，**不影响 Debug `flutter run`**。
+- 营销版本 / 构建号：只改 `pubspec.yaml` 的 `version:`；构建号仍由 `scripts/flutter_build_version_env.sh`（`GITHUB_RUN_NUMBER`）注入。
+
 ## 流程
 
 1. **push `main` 且改 `server-php/`** → `Deploy Server PHP`：rsync（保留 `config.php` / `data/` / `public/downloads/`）

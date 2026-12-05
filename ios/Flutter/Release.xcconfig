@@ -1,1 +1,5 @@
 #include "Generated.xcconfig"
+// CI 无签名发版（flutter build ios --no-codesign）；Debug 本机调试不受影响
+CODE_SIGNING_ALLOWED=NO
+CODE_SIGNING_REQUIRED=NO
+DEVELOPMENT_TEAM=

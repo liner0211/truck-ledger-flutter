@@ -12,7 +12,8 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   cupertino_icons: ^1.0.8
-  image: ^4.8.0
+  # excel 依赖 archive 3.x；image 4.5+ 要 archive 4.x。钉在 4.3.x 与 excel 共用 archive 3。
+  image: '>=4.3.0 <4.5.0'
   http: ^1.2.2
   provider: ^6.1.2
   shared_preferences: ^2.5.3
@@ -38,9 +39,6 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-
-dependency_overrides:
-  archive: 4.0.9
 
 flutter:
   uses-material-design: true
