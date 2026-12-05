@@ -37,6 +37,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.44.0"
           cache: true
 
       - name: Resolve version
@@ -101,7 +102,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-
+          flutter-version: "3.44.0"
       - name: Pub Get
         working-directory: admin_app
         run: flutter pub get
@@ -146,6 +147,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.44.0"
           cache: true
 
       - name: Build Linux
@@ -177,6 +179,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.44.0"
           cache: true
 
       - name: Build Windows

@@ -41,10 +41,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # 钉死 3.44.0：与本仓库 Gradle 8.14 / AGP 8.11.1 及本机 Flutter 对齐；勿跟漂到 latest stable
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.44.0"
           cache: true
 
       - name: Resolve version
@@ -132,7 +134,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-
+          flutter-version: "3.44.0"
       - name: Resolve version
         id: ver
         run: |
