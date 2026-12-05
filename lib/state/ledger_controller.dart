@@ -20,6 +20,7 @@ class LedgerController extends ChangeNotifier {
 
   AuthController? _auth;
   bool _cloudPushPending = false;
+  bool _cloudPushAgain = false;
   SyncStatus _syncStatus = SyncStatus.idle;
   String? _syncError;
   RemoteLedger? _conflictServer;
@@ -82,7 +83,11 @@ class LedgerController extends ChangeNotifier {
   }
 
   void _queueCloudPush() {
-    if (_cloudPushPending) return;
+    if (_cloudPushPending) {
+      // 同步进行中又有本地改动：结束后再推一次最新账本，避免附件漏传。
+      _cloudPushAgain = true;
+      return;
+    }
     final sync = _auth?.syncService;
     if (sync == null) return;
     if (!writeAllowed) return;
@@ -118,8 +123,11 @@ class LedgerController extends ChangeNotifier {
         _syncError = '同步失败：$e';
       } finally {
         _cloudPushPending = false;
+        final again = _cloudPushAgain;
+        _cloudPushAgain = false;
         _clearSyncProgress();
         notifyListeners();
+        if (again) _queueCloudPush();
       }
     });
   }

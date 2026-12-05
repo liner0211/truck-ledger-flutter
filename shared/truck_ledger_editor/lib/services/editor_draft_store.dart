@@ -41,6 +41,28 @@ class EditorDraftStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(draftKey);
   }
+
+  /// 汇总所有编辑草稿里引用的附件名（未点「保存」入库前也要保护本地文件）。
+  static Future<Set<String>> collectAttachmentNames() async {
+    final prefs = await SharedPreferences.getInstance();
+    final names = <String>{};
+    for (final key in prefs.getKeys()) {
+      if (!key.startsWith('draft:')) continue;
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) continue;
+        final att = decoded['attachments'];
+        if (att is! List) continue;
+        for (final e in att) {
+          final s = '$e'.trim();
+          if (s.isNotEmpty) names.add(s);
+        }
+      } catch (_) {}
+    }
+    return names;
+  }
 }
 
 /// 供编辑页复用：debounce 写草稿 + 生命周期立即落盘。

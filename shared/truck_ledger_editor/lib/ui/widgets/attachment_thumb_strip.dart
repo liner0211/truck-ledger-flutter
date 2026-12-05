@@ -104,6 +104,8 @@ class _ThumbTile extends StatefulWidget {
 
 class _ThumbTileState extends State<_ThumbTile> {
   File? _file;
+  bool _loading = true;
+  bool _missing = false;
 
   @override
   void initState() {
@@ -118,13 +120,50 @@ class _ThumbTileState extends State<_ThumbTile> {
   }
 
   Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _missing = false;
+      _file = null;
+    });
     final f = await AttachmentStore.ensureThumb(widget.name);
-    if (mounted) setState(() => _file = f);
+    if (!mounted) return;
+    setState(() {
+      _file = f;
+      _missing = f == null;
+      _loading = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final cacheW = (widget.size * MediaQuery.devicePixelRatioOf(context)).round();
+    final scheme = Theme.of(context).colorScheme;
+    Widget body;
+    if (_loading) {
+      body = ColoredBox(
+        color: scheme.surfaceContainerHighest,
+        child: const Center(
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    } else if (_missing || _file == null) {
+      body = ColoredBox(
+        color: scheme.surfaceContainerHighest,
+        child: Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
+      );
+    } else {
+      body = Image.file(
+        _file!,
+        fit: BoxFit.cover,
+        cacheWidth: cacheW,
+        errorBuilder: (_, error, stack) =>
+            Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
+      );
+    }
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -136,40 +175,29 @@ class _ThumbTileState extends State<_ThumbTile> {
             child: SizedBox(
               width: widget.size,
               height: widget.size,
-              child: _file == null
-                  ? ColoredBox(
-                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                      child: const Center(
-                        child: SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      ),
-                    )
-                  : Image.file(
-                      _file!,
-                      fit: BoxFit.cover,
-                      cacheWidth: cacheW,
-                      errorBuilder: (_, error, stack) => const Icon(Icons.broken_image_outlined),
-                    ),
+              child: body,
             ),
           ),
         ),
         if (widget.onRemove != null)
           Positioned(
-            top: -6,
-            right: -6,
+            top: -10,
+            right: -10,
             child: Material(
-              color: Theme.of(context).colorScheme.error,
+              color: scheme.error,
+              elevation: 1,
               shape: const CircleBorder(),
               child: InkWell(
                 customBorder: const CircleBorder(),
                 onTap: widget.onRemove,
-                child: Icon(
-                  Icons.close,
-                  size: 14,
-                  color: Theme.of(context).colorScheme.onError,
+                child: SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: Icon(
+                    Icons.close,
+                    size: 18,
+                    color: scheme.onError,
+                  ),
                 ),
               ),
             ),

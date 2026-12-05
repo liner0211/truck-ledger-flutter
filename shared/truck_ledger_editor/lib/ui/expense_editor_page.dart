@@ -283,7 +283,8 @@ class _ExpenseEditorPageState extends State<ExpenseEditorPage>
     final names = await pickAndSaveAttachmentPhotos(context);
     if (names.isEmpty) return;
     setState(() => _attachments.addAll(names));
-    scheduleDraftSave();
+    // 立即落盘草稿，避免 800ms 内云同步孤儿清理误删新图。
+    await flushDraft();
   }
 
   void _applyTollHint(TollHistoryHint hint) {

@@ -133,9 +133,19 @@ class AttachmentStore {
     }
   }
 
+  /// 新写入附件的宽限期：同步清理孤儿时，未入库但刚拍的图不应被删。
+  static const orphanGrace = Duration(hours: 48);
+
   /// 删除目录中未被 [referenced] 引用的 jpg（不含 thumbs 子目录扫描进引用）。
-  static Future<int> deleteOrphans(Set<String> referenced) async {
+  ///
+  /// [grace] 内新创建/修改的文件一律保留，避免编辑中选图、云同步孤儿清理竞态
+  /// 导致「保存后图片不存在」。
+  static Future<int> deleteOrphans(
+    Set<String> referenced, {
+    Duration grace = orphanGrace,
+  }) async {
     final dir = await attachmentsDirectory();
+    final now = DateTime.now();
     var n = 0;
     await for (final entity in dir.list()) {
       if (entity is! File) continue;
@@ -143,6 +153,8 @@ class AttachmentStore {
       if (!name.toLowerCase().endsWith('.jpg')) continue;
       if (referenced.contains(name)) continue;
       try {
+        final modified = entity.statSync().modified;
+        if (now.difference(modified) < grace) continue;
         await entity.delete();
         final t = await thumbFileFor(name);
         if (t.existsSync()) await t.delete();

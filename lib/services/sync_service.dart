@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'package:truck_ledger_editor/services/editor_draft_store.dart';
+
 import '../models/trip_models.dart';
 import 'attachment_store.dart';
 import 'api_http_client.dart';
@@ -264,9 +266,7 @@ class SyncService {
     onProgress?.call(const SyncProgress(fraction: 0.75, message: '上传账本…'));
     final result = await push(book, baseRevision: baseRevision, force: force);
     try {
-      await AttachmentStore.deleteOrphans(
-        LedgerBackupExporter.collectAttachmentNames(book),
-      );
+      await _cleanupOrphans(book);
     } catch (_) {}
     onProgress?.call(const SyncProgress(fraction: 1, message: '上传完成'));
     return result;
@@ -280,11 +280,18 @@ class SyncService {
     onProgress?.call(const SyncProgress(fraction: 0.35, message: '下载附件…'));
     await downloadMissingAttachments(remote.book, onProgress: onProgress);
     try {
-      await AttachmentStore.deleteOrphans(
-        LedgerBackupExporter.collectAttachmentNames(remote.book),
-      );
+      await _cleanupOrphans(remote.book);
     } catch (_) {}
     onProgress?.call(const SyncProgress(fraction: 1, message: '拉取完成'));
     return remote;
+  }
+
+  /// 账本引用 ∪ 编辑草稿引用，避免同步清理误删未点保存的新图。
+  Future<void> _cleanupOrphans(LedgerBook book) async {
+    final keep = LedgerBackupExporter.collectAttachmentNames(book);
+    try {
+      keep.addAll(await EditorDraftStore.collectAttachmentNames());
+    } catch (_) {}
+    await AttachmentStore.deleteOrphans(keep);
   }
 }
