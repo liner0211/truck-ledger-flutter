@@ -11,6 +11,8 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_image_compress: ^2.5.1
+  # 主 App / 管理端各自收窄版本；见 docs/CI_AUTO_RELEASE.md
+  image: '>=4.3.0 <4.11.0'
   image_picker: ^1.1.2
   intl: ^0.20.2
   path: ^1.9.1
