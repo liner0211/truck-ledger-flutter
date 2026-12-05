@@ -120,11 +120,7 @@ class _ThumbTileState extends State<_ThumbTile> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _missing = false;
-      _file = null;
-    });
+    // 勿在 initState 同步路径里 setState；先 await 再更新。
     final f = await AttachmentStore.ensureThumb(widget.name);
     if (!mounted) return;
     setState(() {

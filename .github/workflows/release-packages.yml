@@ -19,6 +19,8 @@ on:
       - "package_deb.sh"
       - "package_ipa.sh"
       - "control"
+      - "scripts/flutter_build_ios_*.sh"
+      - "scripts/flutter_build_version_env.sh"
       - ".github/workflows/release-packages.yml"
 
 permissions:

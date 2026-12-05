@@ -16,7 +16,6 @@ dependencies:
   http: ^1.2.2
   provider: ^6.1.2
   shared_preferences: ^2.5.3
-  excel: ^4.0.6
   share_plus: ^10.1.4
   url_launcher: ^6.3.1
   package_info_plus: ^9.0.1
@@ -38,9 +37,6 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-
-dependency_overrides:
-  archive: 4.0.9
 
 flutter:
   uses-material-design: true
