@@ -326,8 +326,7 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     final book = _book;
     if (book == null) return;
     try {
-      final bytes =
-          await AdminLedgerExcel.buildBytes(book.toJson(), title: _username);
+      final bytes = AdminLedgerExcel.buildBytes(book.toJson(), title: _username);
       final name = 'ledger_${_username}_$_userId.xlsx';
       await Share.shareXFiles([
         XFile.fromData(

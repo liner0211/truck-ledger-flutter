@@ -52,7 +52,7 @@ dependencies:
   path: ^1.9.1
   package_info_plus: ^9.0.1
   file_picker: ^11.0.2
-  archive: ^4.5.0
+  archive: ^4.0.9
   image: ^4.8.0
   http: ^1.2.2
   connectivity_plus: ^6.1.4
