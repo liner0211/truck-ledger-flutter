@@ -42,6 +42,9 @@ packages/
 ipa-out/
 .device.env
 /dev/machine.env
+/dev/server_ssh_key
+/dev/server_ssh_key.pub
+/dev/_deploy_once.sh
 
 # 云端后端本地数据
 /server-php/data/
