@@ -45,6 +45,7 @@ ipa-out/
 /dev/server_ssh_key
 /dev/server_ssh_key.pub
 /dev/_deploy_once.sh
+/dev/_fix_ws.sh
 
 # 云端后端本地数据
 /server-php/data/
