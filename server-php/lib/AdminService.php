@@ -227,10 +227,19 @@ final class AdminService
         );
         foreach ($stmt as $row) {
             $roundCount = 0;
+            $pendingAudit = 0;
             if (!empty($row['data_json'])) {
                 $data = json_decode($row['data_json'], true);
-                if (is_array($data) && isset($data['rounds'])) {
+                if (is_array($data) && isset($data['rounds']) && is_array($data['rounds'])) {
                     $roundCount = count($data['rounds']);
+                    foreach ($data['rounds'] as $r) {
+                        if (!is_array($r)) {
+                            continue;
+                        }
+                        if (!empty($r['isReconciled']) && empty($r['isAudited'])) {
+                            $pendingAudit++;
+                        }
+                    }
                 }
             }
             $userDir = $cfg['attachments_dir'] . '/' . $row['id'];
@@ -251,12 +260,55 @@ final class AdminService
                 'write_allowed' => $profile['write_allowed'],
                 'created_at' => self::fmtMs((int)$row['created_at']),
                 'round_count' => $roundCount,
+                'pending_audit_count' => $pendingAudit,
                 'attachment_count' => $attCount,
                 'revision' => (int)($row['revision'] ?? 0),
                 'updated_at' => self::fmtMs((int)($row['updated_at'] ?? 0)),
             ];
         }
         return $users;
+    }
+
+    /**
+     * 已交账且未对账的待办（会计工作台）。
+     * @return list<array<string,mixed>>
+     */
+    public static function listPendingAudits(PDO $pdo): array
+    {
+        $out = [];
+        $stmt = $pdo->query(
+            'SELECT u.id, u.username, u.license_plate, l.data_json, l.updated_at, l.revision
+             FROM users u
+             INNER JOIN ledgers l ON l.user_id = u.id
+             WHERE u.is_enabled = 1
+             ORDER BY l.updated_at DESC'
+        );
+        foreach ($stmt as $row) {
+            if (empty($row['data_json'])) {
+                continue;
+            }
+            $data = json_decode($row['data_json'], true);
+            $rounds = is_array($data) && isset($data['rounds']) && is_array($data['rounds'])
+                ? $data['rounds']
+                : [];
+            foreach ($rounds as $r) {
+                if (!is_array($r) || empty($r['isReconciled']) || !empty($r['isAudited'])) {
+                    continue;
+                }
+                $out[] = [
+                    'user_id' => (int)$row['id'],
+                    'username' => (string)$row['username'],
+                    'license_plate' => (string)($row['license_plate'] ?? ''),
+                    'trip_id' => (string)($r['id'] ?? ''),
+                    'trip_title' => (string)($r['title'] ?? ''),
+                    'start_place' => (string)($r['startPlace'] ?? ''),
+                    'end_place' => (string)($r['endPlace'] ?? ''),
+                    'ledger_updated_at' => self::fmtMs((int)($row['updated_at'] ?? 0)),
+                    'revision' => (int)($row['revision'] ?? 0),
+                ];
+            }
+        }
+        return $out;
     }
 
     public static function getUser(PDO $pdo, int $userId): ?array
@@ -368,9 +420,18 @@ final class AdminService
         );
     }
 
-    /** 会计改账说明已写入后，通知司机。失败不影响账本。 */
+    /** 会计改账后：推说明（若有）并实时通知司机拉账本。失败不影响账本。 */
     public static function notifyLedgerNote(PDO $pdo, array $cfg, int $userId, array $result): void
     {
+        try {
+            RealtimeHub::ledgerUpdated($cfg, $userId, 'updated', [
+                'revision' => (int)($result['revision'] ?? 0),
+                'updated_at' => (int)($result['updated_at'] ?? 0),
+                'message_id' => $result['message_id'] ?? null,
+            ]);
+        } catch (Throwable $e) {
+            // ignore
+        }
         if (empty($result['message_id'])) {
             return;
         }

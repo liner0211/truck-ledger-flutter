@@ -86,6 +86,22 @@ final class RealtimeHub
         @file_get_contents($url, false, $ctx);
     }
 
+    /** 账本被管理端改写：通知该司机立即拉取。 */
+    public static function ledgerUpdated(array $cfg, int $userId, string $event = 'updated', array $extra = []): void
+    {
+        if ($userId <= 0) {
+            return;
+        }
+        self::publish($cfg, [
+            ['role' => 'user', 'id' => $userId],
+            ['role' => 'admin'],
+        ], array_merge([
+            'type' => 'ledger',
+            'event' => $event,
+            'user_id' => $userId,
+        ], $extra));
+    }
+
     /** 站内信变更：通知目标用户 + 全体管理员。 */
     public static function inboxUpdated(array $cfg, ?int $userId, string $event, array $extra = []): void
     {

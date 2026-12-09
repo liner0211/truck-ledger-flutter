@@ -195,8 +195,14 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     }
   }
 
-  Future<_ChangeNote?> _collectChangeNote(TripLedger trip, {required bool requiredNote}) async {
-    final titleCtrl = TextEditingController(text: '对账说明 · ${trip.title}');
+  Future<_ChangeNote?> _collectChangeNote(
+    TripLedger trip, {
+    required bool requiredNote,
+    bool returning = false,
+  }) async {
+    final titleCtrl = TextEditingController(
+      text: returning ? '退回交账 · ${trip.title}' : '对账说明 · ${trip.title}',
+    );
     final bodyCtrl = TextEditingController();
     final images = <({String filename, List<int> bytes})>[];
     final imageLabels = <String>[];
@@ -207,7 +213,11 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
       builder: (c) {
         return StatefulBuilder(
           builder: (c, setLocal) => AlertDialog(
-            title: Text(requiredNote ? '填写修改说明' : '对账说明'),
+            title: Text(
+              returning
+                  ? '填写退回原因'
+                  : (requiredNote ? '填写修改说明' : '对账说明'),
+            ),
             content: SizedBox(
               width: 420,
               child: SingleChildScrollView(
@@ -216,9 +226,11 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      requiredNote
-                          ? '会计修改「${trip.title}」必须先发说明，司机收到后修改才会保存。'
-                          : '引用：${trip.title}',
+                      returning
+                          ? '关闭「${trip.title}」的交账后，司机会收到退回原因，并可以重新修改。金额变动会自动附在说明里。'
+                          : requiredNote
+                              ? '会计修改「${trip.title}」必须先发说明，司机收到后修改才会保存。金额变动会自动附在说明里。'
+                              : '引用：${trip.title}',
                       style: Theme.of(c).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 8),
@@ -317,9 +329,14 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     final prev = book.rounds[idx];
     if (!updated.isReconciled) updated.isAudited = false;
     final contentChanged = _contentSig(prev) != _contentSig(updated);
+    final returning = prev.isReconciled && !updated.isReconciled;
     _ChangeNote? note;
-    if (!_isSuper && contentChanged) {
-      note = await _collectChangeNote(updated, requiredNote: true);
+    if (!_isSuper && (contentChanged || returning)) {
+      note = await _collectChangeNote(
+        updated,
+        requiredNote: true,
+        returning: returning,
+      );
       if (note == null) {
         if (mounted) await _load();
         return;

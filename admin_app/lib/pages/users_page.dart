@@ -140,7 +140,9 @@ class _UsersPageState extends State<UsersPage> {
                             ),
                             subtitle: Text(
                               '${AdminLabels.status(u['status'])} · ${AdminLabels.plan(u['plan'])}'
-                              ' · 圈次 ${u['round_count']} · rev ${u['revision']}',
+                              ' · 圈次 ${u['round_count']}'
+                              '${((u['pending_audit_count'] as num?)?.toInt() ?? 0) > 0 ? ' · 待对账 ${u['pending_audit_count']}' : ''}'
+                              ' · rev ${u['revision']}',
                             ),
                             onTap: () => _openLedger(u),
                           ),

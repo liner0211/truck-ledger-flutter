@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -19,6 +21,8 @@ class LedgerController extends ChangeNotifier {
   final _uuid = const Uuid();
 
   AuthController? _auth;
+  StreamSubscription<Map<String, dynamic>>? _rtSub;
+  bool _remotePullBusy = false;
   bool _cloudPushPending = false;
   bool _cloudPushAgain = false;
   SyncStatus _syncStatus = SyncStatus.idle;
@@ -54,7 +58,34 @@ class LedgerController extends ChangeNotifier {
   }
 
   void attachAuth(AuthController auth) {
+    if (identical(_auth, auth) && _rtSub != null) return;
     _auth = auth;
+    _rtSub?.cancel();
+    _rtSub = auth.realtimeEvents.listen(_onRealtime);
+  }
+
+  void _onRealtime(Map<String, dynamic> e) {
+    if (e['type']?.toString() != 'ledger') return;
+    unawaited(pullRemoteIfSafe());
+  }
+
+  /// 管理端改账后的静默拉取：本地有未同步改动时不覆盖。
+  Future<void> pullRemoteIfSafe() async {
+    if (_remotePullBusy || _cloudPushPending) return;
+    if (_syncStatus == SyncStatus.dirty ||
+        _syncStatus == SyncStatus.conflict ||
+        _syncStatus == SyncStatus.pending) {
+      return;
+    }
+    if (_auth?.syncService == null) return;
+    _remotePullBusy = true;
+    try {
+      await pullFromCloud();
+    } catch (_) {
+      // 实时拉取失败时保留本地，用户仍可手动同步
+    } finally {
+      _remotePullBusy = false;
+    }
   }
 
   Future<void> load() async {

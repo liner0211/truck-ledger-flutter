@@ -725,6 +725,15 @@ if (strpos($uri, '/api/') === 0) {
             JsonResponse::send(['users' => AdminService::listUsers($pdo, $cfg)]);
         }
 
+        if ($uri === '/api/admin/pending-audits' && $method === 'GET') {
+            AdminAuthService::requirePermission($admin, 'ledger.read');
+            $items = AdminService::listPendingAudits($pdo);
+            JsonResponse::send([
+                'items' => $items,
+                'count' => count($items),
+            ]);
+        }
+
         if (preg_match('#^/api/admin/users/(\d+)/extend$#', $uri, $m) && $method === 'POST') {
             AdminAuthService::requirePermission($admin, 'users.write');
             $body = readJsonBody();
@@ -1190,6 +1199,13 @@ if (strpos($uri, '/api/') === 0) {
                 JsonResponse::error('快照不存在', 404);
             }
             AppControlService::audit($pdo, $adminId, 'SNAPSHOT_RESTORE', 'user', $m[1], ['snapshot_id' => (int)$m[2]]);
+            try {
+                RealtimeHub::ledgerUpdated($cfg, (int)$m[1], 'restored', [
+                    'revision' => (int)($result['revision'] ?? 0),
+                ]);
+            } catch (Throwable $e) {
+                // ignore
+            }
             JsonResponse::send($result);
         }
 

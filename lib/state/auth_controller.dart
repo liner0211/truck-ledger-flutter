@@ -324,6 +324,8 @@ class AuthController extends ChangeNotifier {
       if (type == 'inbox' || type == 'support' || type == 'chat') {
         refreshInbox();
         _maybeShowInAppNotice(e);
+      } else if (type == 'ledger') {
+        _maybeShowInAppNotice(e);
       }
     });
   }
@@ -331,6 +333,15 @@ class AuthController extends ChangeNotifier {
   void _maybeShowInAppNotice(Map<String, dynamic> e) {
     final type = e['type']?.toString();
     final event = e['event']?.toString() ?? '';
+    if (type == 'ledger') {
+      _notifyUser(
+        title: '账本已更新',
+        body: '管理员修改了你的账单，正在同步…',
+        payload: 'ledger',
+        onTap: () {},
+      );
+      return;
+    }
     if (type == 'inbox') {
       if (event != 'created' && event != 'reply') return;
       if (event == 'reply' && e['sender_role'] == 'user') return;

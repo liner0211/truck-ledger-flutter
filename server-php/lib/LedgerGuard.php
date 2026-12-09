@@ -4,7 +4,7 @@ declare(strict_types=1);
 /**
  * 交账 / 对账约束：
  * - 司机：已对账且仍交账的圈次不可改、不可删；不能自己标已对账。
- * - 会计：只能改司机已打开交账的圈次；改内容或删除必须带说明。
+ * - 会计：只能改司机已打开交账的圈次；改内容、删除、关闭交账必须带说明。
  * - 开发者（super）：可改全部圈次，不要求说明。
  * 关闭交账（isReconciled=false）会同时清掉已对账，司机才能再改。
  */
@@ -52,6 +52,12 @@ final class LedgerGuard
      */
     private static function forOperator(array $server, array $incoming, ?array $note): array
     {
+        $serverBy = [];
+        foreach ($server as $s) {
+            if (is_array($s) && isset($s['id'])) {
+                $serverBy[(string)$s['id']] = $s;
+            }
+        }
         $inBy = [];
         foreach ($incoming as $r) {
             if (!is_array($r) || !isset($r['id'])) {
@@ -61,6 +67,7 @@ final class LedgerGuard
         }
         $out = [];
         $changedIds = [];
+        $returnedIds = [];
         $changedTitle = '';
         foreach ($server as $s) {
             if (!is_array($s) || !isset($s['id'])) {
@@ -81,27 +88,211 @@ final class LedgerGuard
             }
             $inc = $inBy[$id];
             unset($inBy[$id]);
+            if (self::flag($s, 'isReconciled') && !self::flag($inc, 'isReconciled')) {
+                $returnedIds[] = $id;
+                if ($changedTitle === '') {
+                    $changedTitle = (string)($inc['title'] ?? $s['title'] ?? '');
+                }
+            }
             $out[] = self::mergeOperatorRound($s, $inc, $changedIds, $changedTitle);
         }
         if ($inBy !== []) {
             JsonResponse::error('会计不能新建圈次，只能处理司机已交账的账单', 403);
         }
+        $needNote = $changedIds !== [] || $returnedIds !== [];
         $noteOut = null;
-        if ($changedIds !== []) {
+        if ($needNote) {
             $title = trim((string)($note['title'] ?? ''));
             $body = trim((string)($note['body'] ?? ''));
             if ($title === '' || $body === '') {
-                JsonResponse::error('会计修改账单必须先填写说明，说明发送后才会保存', 400);
+                JsonResponse::error(
+                    $returnedIds !== []
+                        ? '关闭交账必须填写退回原因，说明发送后才会保存'
+                        : '会计修改账单必须先填写说明，说明发送后才会保存',
+                    400
+                );
+            }
+            $focusId = $changedIds[0] ?? ($returnedIds[0] ?? '');
+            $summary = self::buildNoteSummary($serverBy, $out, $changedIds, $returnedIds);
+            if ($summary !== '') {
+                $body = $body . "\n\n【系统摘要】\n" . $summary;
             }
             $noteOut = [
                 'title' => $title,
                 'body' => $body,
-                'trip_id' => trim((string)($note['trip_id'] ?? $changedIds[0])),
+                'trip_id' => trim((string)($note['trip_id'] ?? $focusId)),
                 'trip_title' => trim((string)($note['trip_title'] ?? $changedTitle)),
-                'trip_ids' => $changedIds,
+                'trip_ids' => array_values(array_unique(array_merge($changedIds, $returnedIds))),
             ];
         }
         return ['rounds' => $out, 'note' => $noteOut];
+    }
+
+    /**
+     * @param array<string,array<string,mixed>> $serverBy
+     * @param list<array<string,mixed>> $out
+     * @param list<string> $changedIds
+     * @param list<string> $returnedIds
+     */
+    private static function buildNoteSummary(array $serverBy, array $out, array $changedIds, array $returnedIds): string
+    {
+        $outBy = [];
+        foreach ($out as $r) {
+            $outBy[(string)$r['id']] = $r;
+        }
+        $lines = [];
+        foreach ($returnedIds as $id) {
+            $title = (string)(($serverBy[$id]['title'] ?? '') ?: '圈次');
+            $lines[] = '退回交账：「' . $title . '」已关闭交账，请按说明修改后重新打开交账。';
+        }
+        foreach ($changedIds as $id) {
+            if (!isset($serverBy[$id])) {
+                $lines[] = '删除了圈次（id ' . $id . '）';
+                continue;
+            }
+            if (!isset($outBy[$id])) {
+                $title = (string)($serverBy[$id]['title'] ?? '圈次');
+                $lines[] = '删除圈次：「' . $title . '」';
+                continue;
+            }
+            $diff = self::diffRoundAmounts($serverBy[$id], $outBy[$id]);
+            if ($diff !== []) {
+                $title = (string)($outBy[$id]['title'] ?? $serverBy[$id]['title'] ?? '圈次');
+                $lines[] = '修改「' . $title . '」：';
+                foreach ($diff as $d) {
+                    $lines[] = '· ' . $d;
+                }
+            }
+        }
+        return implode("\n", $lines);
+    }
+
+    /**
+     * @param array<string,mixed> $before
+     * @param array<string,mixed> $after
+     * @return list<string>
+     */
+    private static function diffRoundAmounts(array $before, array $after): array
+    {
+        $lines = [];
+        $bf = self::sumFreight($before);
+        $af = self::sumFreight($after);
+        if (abs($bf - $af) > 0.000001) {
+            $lines[] = self::fmtChange('运费合计', $bf, $af);
+        }
+        $bi = self::sumInfoFee($before);
+        $ai = self::sumInfoFee($after);
+        if (abs($bi - $ai) > 0.000001) {
+            $lines[] = self::fmtChange('信息费合计', $bi, $ai);
+        }
+        foreach (['油费' => '油费', '高速费' => '高速费', '其他费用' => '其他费用'] as $cat => $label) {
+            $b = self::sumExpenseCat($before, $cat);
+            $a = self::sumExpenseCat($after, $cat);
+            if (abs($b - $a) > 0.000001) {
+                $lines[] = self::fmtChange($label, $b, $a);
+            }
+        }
+        $ba = self::sumAdvances($before);
+        $aa = self::sumAdvances($after);
+        if (abs($ba - $aa) > 0.000001) {
+            $lines[] = self::fmtChange('现金支取', $ba, $aa);
+        }
+        // 明细级：标题变化的费用项
+        $bItems = self::expenseMap($before);
+        $aItems = self::expenseMap($after);
+        foreach ($aItems as $key => $amt) {
+            if (!isset($bItems[$key])) {
+                $lines[] = '新增费用「' . $key . '」：' . self::money($amt);
+            } elseif (abs($bItems[$key] - $amt) > 0.000001) {
+                $lines[] = self::fmtChange('费用「' . $key . '」', $bItems[$key], $amt);
+            }
+        }
+        foreach ($bItems as $key => $amt) {
+            if (!isset($aItems[$key])) {
+                $lines[] = '删除费用「' . $key . '」：原 ' . self::money($amt);
+            }
+        }
+        return $lines;
+    }
+
+    /** @param array<string,mixed> $round */
+    private static function sumFreight(array $round): float
+    {
+        $sum = 0.0;
+        foreach (($round['routeLegs'] ?? []) as $leg) {
+            if (is_array($leg)) {
+                $sum += (float)($leg['freight'] ?? 0);
+            }
+        }
+        return $sum;
+    }
+
+    /** @param array<string,mixed> $round */
+    private static function sumInfoFee(array $round): float
+    {
+        $sum = 0.0;
+        foreach (($round['routeLegs'] ?? []) as $leg) {
+            if (is_array($leg)) {
+                $sum += (float)($leg['infoFee'] ?? 0);
+            }
+        }
+        return $sum;
+    }
+
+    /** @param array<string,mixed> $round */
+    private static function sumExpenseCat(array $round, string $cat): float
+    {
+        $sum = 0.0;
+        foreach (($round['expenses'] ?? []) as $e) {
+            if (!is_array($e)) {
+                continue;
+            }
+            if ((string)($e['category'] ?? '') === $cat) {
+                $sum += (float)($e['amount'] ?? 0);
+            }
+        }
+        return $sum;
+    }
+
+    /** @param array<string,mixed> $round */
+    private static function sumAdvances(array $round): float
+    {
+        $sum = 0.0;
+        foreach (($round['cashAdvances'] ?? []) as $a) {
+            if (is_array($a)) {
+                $sum += (float)($a['amount'] ?? 0);
+            }
+        }
+        return $sum;
+    }
+
+    /** @param array<string,mixed> $round @return array<string,float> */
+    private static function expenseMap(array $round): array
+    {
+        $map = [];
+        foreach (($round['expenses'] ?? []) as $e) {
+            if (!is_array($e)) {
+                continue;
+            }
+            $cat = (string)($e['category'] ?? '');
+            $title = trim((string)($e['title'] ?? ''));
+            $key = ($cat !== '' ? $cat . '/' : '') . ($title !== '' ? $title : '未命名');
+            $map[$key] = ($map[$key] ?? 0) + (float)($e['amount'] ?? 0);
+        }
+        return $map;
+    }
+
+    private static function fmtChange(string $label, float $before, float $after): string
+    {
+        $delta = $after - $before;
+        $sign = $delta > 0 ? '+' : '';
+        return $label . '：' . self::money($before) . ' → ' . self::money($after)
+            . '（' . $sign . self::money($delta) . '）';
+    }
+
+    private static function money(float $v): string
+    {
+        return number_format($v, 2, '.', '');
     }
 
     /**

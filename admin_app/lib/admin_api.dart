@@ -132,6 +132,15 @@ class AdminApi {
     return list.map((e) => (e as Map).cast<String, dynamic>()).toList();
   }
 
+  Future<({List<Map<String, dynamic>> items, int count})> pendingAudits() async {
+    final m = await _json('GET', '/api/admin/pending-audits');
+    final list = (m['items'] as List? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final count = (m['count'] as num?)?.toInt() ?? list.length;
+    return (items: list, count: count);
+  }
+
   Future<List<Map<String, dynamic>>> users() async {
     final m = await _json('GET', '/api/admin/users');
     final list = m['users'] as List? ?? [];

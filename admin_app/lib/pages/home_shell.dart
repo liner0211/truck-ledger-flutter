@@ -14,6 +14,7 @@ import 'control_page.dart';
 import 'dashboard_page.dart';
 import 'messages_page.dart';
 import 'operators_page.dart';
+import 'pending_audits_page.dart';
 import 'users_page.dart';
 
 class HomeShell extends StatefulWidget {
@@ -203,8 +204,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
 
     final session = context.watch<AdminSession>();
+    final showPending = admin.can('ledger.read');
     final pages = <Widget>[
       const DashboardPage(),
+      if (showPending) const PendingAuditsPage(),
       const UsersPage(),
       MessagesPage(
         key: ValueKey(
@@ -217,8 +220,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       if (admin.can('control.write')) const ControlPage(),
       if (admin.can('admins.manage')) const OperatorsPage(),
     ];
-    const messagesIndex = 2;
-    if (session.pendingMessagesTab != null && _index != messagesIndex) {
+    final messagesIndex = pages.indexWhere((w) => w is MessagesPage);
+    if (session.pendingMessagesTab != null &&
+        messagesIndex >= 0 &&
+        _index != messagesIndex) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         setState(() => _index = messagesIndex);
@@ -227,6 +232,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
     final navDestinations = <NavigationDestination>[
       const NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: '总览'),
+      if (showPending)
+        const NavigationDestination(
+          icon: Icon(Icons.fact_check_outlined),
+          selectedIcon: Icon(Icons.fact_check),
+          label: '待对账',
+        ),
       const NavigationDestination(icon: Icon(Icons.people_outline), selectedIcon: Icon(Icons.people), label: '用户'),
       NavigationDestination(
         icon: session.unreadBadge > 0
@@ -259,6 +270,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         selectedIcon: Icon(Icons.dashboard),
         label: Text('总览'),
       ),
+      if (showPending)
+        const NavigationRailDestination(
+          icon: Icon(Icons.fact_check_outlined),
+          selectedIcon: Icon(Icons.fact_check),
+          label: Text('待对账'),
+        ),
       const NavigationRailDestination(
         icon: Icon(Icons.people_outline),
         selectedIcon: Icon(Icons.people),

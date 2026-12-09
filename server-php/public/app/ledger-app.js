@@ -505,7 +505,9 @@ ${wageLine}`;
         if (!prev || !prev.isReconciled) continue;
         if (!nowIds.has(id)) return id;
         const cur = now.find((r) => r.id === id);
+        if (!cur) return id;
         if (this.contentSig(prev) !== this.contentSig(cur)) return id;
+        if (prev.isReconciled && !cur.isReconciled) return id;
       }
       for (const r of now) {
         if (!base[r.id]) return r.id;
@@ -530,23 +532,28 @@ ${wageLine}`;
         const force = !!opts.force;
         let changeNote = null;
         if (isOperator) {
-          const changedId = this.operatorChangedTripId();
-          if (changedId) {
-            const text = window.prompt('会计修改账单必须填写说明。司机会收到这条说明，发送后才会保存。取消则放弃本次修改。');
-            if (!text || !String(text).trim()) {
-              this.toast('未发送说明，修改未保存');
-              await this.loadLedger();
-              this.view = 'home';
-              this.render();
-              return;
+          if (this._pendingReturnNote) {
+            changeNote = this._pendingReturnNote;
+            this._pendingReturnNote = null;
+          } else {
+            const changedId = this.operatorChangedTripId();
+            if (changedId) {
+              const text = window.prompt('会计修改账单必须填写说明。司机会收到这条说明，发送后才会保存。金额变动会自动附上。取消则放弃本次修改。');
+              if (!text || !String(text).trim()) {
+                this.toast('未发送说明，修改未保存');
+                await this.loadLedger();
+                this.view = 'home';
+                this.render();
+                return;
+              }
+              const trip = this.book.rounds.find((r) => r.id === changedId);
+              changeNote = {
+                title: '对账说明' + (trip && trip.title ? ' · ' + trip.title : ''),
+                body: String(text).trim(),
+                trip_id: changedId,
+                trip_title: trip ? (trip.title || '') : '',
+              };
             }
-            const trip = this.book.rounds.find((r) => r.id === changedId);
-            changeNote = {
-              title: '对账说明' + (trip && trip.title ? ' · ' + trip.title : ''),
-              body: String(text).trim(),
-              trip_id: changedId,
-              trip_title: trip ? (trip.title || '') : '',
-            };
           }
         }
         const data = await this.api.putLedger(this.book.rounds, this.revision || 0, force, changeNote);
@@ -1152,7 +1159,22 @@ ${wageLine}`;
       if (metaBtn) metaBtn.addEventListener('click', () => this.editTripMeta(trip));
       const recon = document.getElementById('f-recon');
       if (recon && !lock) recon.addEventListener('change', async (e) => {
-        trip.isReconciled = e.target.checked;
+        const next = e.target.checked;
+        if (isOperator && trip.isReconciled && !next) {
+          const text = window.prompt('关闭交账必须填写退回原因。司机会收到说明后才能再改。');
+          if (!text || !String(text).trim()) {
+            e.target.checked = true;
+            this.toast('未填写退回原因，交账未关闭');
+            return;
+          }
+          this._pendingReturnNote = {
+            title: '退回交账' + (trip.title ? ' · ' + trip.title : ''),
+            body: String(text).trim(),
+            trip_id: trip.id,
+            trip_title: trip.title || '',
+          };
+        }
+        trip.isReconciled = next;
         if (!trip.isReconciled) trip.isAudited = false;
         await this.commit();
       });
@@ -1169,6 +1191,19 @@ ${wageLine}`;
       });
       const closeRecon = document.getElementById('btn-close-recon');
       if (closeRecon) closeRecon.addEventListener('click', async () => {
+        if (isOperator) {
+          const text = window.prompt('关闭交账必须填写退回原因。司机会收到说明后才能再改。');
+          if (!text || !String(text).trim()) {
+            this.toast('未填写退回原因，交账未关闭');
+            return;
+          }
+          this._pendingReturnNote = {
+            title: '退回交账' + (trip.title ? ' · ' + trip.title : ''),
+            body: String(text).trim(),
+            trip_id: trip.id,
+            trip_title: trip.title || '',
+          };
+        }
         trip.isReconciled = false;
         trip.isAudited = false;
         await this.commit();
