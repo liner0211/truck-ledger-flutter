@@ -346,6 +346,7 @@ class LedgerController extends ChangeNotifier {
     final clone = _cloneTripWithFreshIds(src, _uuid.v4());
     clone.isReconciled = false;
     clone.isSalarySettled = false;
+    clone.isAudited = false;
     clone.createdAt = DateTime.now();
     for (final leg in clone.routeLegs) {
       leg.attachments = [];
@@ -371,6 +372,14 @@ class LedgerController extends ChangeNotifier {
     if (err != null) return;
     final idx = _book.rounds.indexWhere((r) => r.id == updated.id);
     if (idx < 0) return;
+    final prev = _book.rounds[idx];
+    if (prev.driverLocked) {
+      _syncStatus = SyncStatus.error;
+      _syncError = '「${prev.title}」已对账，不能修改。请等管理员关闭交账。';
+      notifyListeners();
+      return;
+    }
+    updated.isAudited = false;
     _book.rounds[idx] = updated;
     _sortRounds();
     await _persist();
@@ -380,6 +389,12 @@ class LedgerController extends ChangeNotifier {
     final err = await _guardWrite();
     if (err != null) return;
     if (index < 0 || index >= _book.rounds.length) return;
+    if (_book.rounds[index].driverLocked) {
+      _syncStatus = SyncStatus.error;
+      _syncError = '已对账的圈次不能删除。请等管理员关闭交账。';
+      notifyListeners();
+      return;
+    }
     _book.rounds.removeAt(index);
     await _persist();
   }
@@ -422,6 +437,7 @@ class LedgerController extends ChangeNotifier {
       createdAt: src.createdAt,
       isReconciled: src.isReconciled,
       isSalarySettled: src.isSalarySettled,
+      isAudited: false,
       routeLegs: src.routeLegs
           .map(
             (l) => RouteLeg(

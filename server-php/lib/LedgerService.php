@@ -45,7 +45,9 @@ final class LedgerService
         array $body,
         ?int $baseRevision = null,
         bool $force = false,
-        bool $snapshot = true
+        bool $snapshot = true,
+        string $writer = 'user',
+        ?array $admin = null
     ): array {
         $rounds = $body['rounds'] ?? [];
         if (!is_array($rounds)) {
@@ -72,9 +74,17 @@ final class LedgerService
             exit;
         }
 
+        $noteIn = isset($body['change_note']) && is_array($body['change_note']) ? $body['change_note'] : null;
+        $prepared = LedgerGuard::prepare($current['rounds'], $rounds, $writer, $noteIn);
+        $rounds = $prepared['rounds'];
+        $note = $prepared['note'];
+
         $updatedAt = (int)(microtime(true) * 1000);
         $newRev = $curRev + 1;
         $json = json_encode(['rounds' => $rounds], JSON_UNESCAPED_UNICODE);
+        if ($json === false) {
+            JsonResponse::error('账本无法编码', 400);
+        }
 
         if ($snapshot && $curRev > 0 && !empty($current['rounds'])) {
             SnapshotService::save(
@@ -86,13 +96,41 @@ final class LedgerService
             );
         }
 
-        $pdo->prepare(
-            'INSERT INTO ledgers (user_id, data_json, updated_at, revision) VALUES (?, ?, ?, ?)
-             ON CONFLICT(user_id) DO UPDATE SET
-               data_json = excluded.data_json,
-               updated_at = excluded.updated_at,
-               revision = excluded.revision'
-        )->execute([$userId, $json, $updatedAt, $newRev]);
+        $messageId = null;
+        $pdo->beginTransaction();
+        try {
+            if (is_array($note)) {
+                $adminId = $admin !== null ? (int)($admin['id'] ?? 0) : 0;
+                $messageId = MessageService::create(
+                    $pdo,
+                    $userId,
+                    (string)$note['title'],
+                    (string)$note['body'],
+                    'ops.reconcile',
+                    null,
+                    [
+                        'trip_id' => (string)($note['trip_id'] ?? ''),
+                        'trip_title' => (string)($note['trip_title'] ?? ''),
+                        'trip_ids' => $note['trip_ids'] ?? [],
+                        'images' => [],
+                    ],
+                    $adminId > 0 ? $adminId : null
+                );
+            }
+            $pdo->prepare(
+                'INSERT INTO ledgers (user_id, data_json, updated_at, revision) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                   data_json = excluded.data_json,
+                   updated_at = excluded.updated_at,
+                   revision = excluded.revision'
+            )->execute([$userId, $json, $updatedAt, $newRev]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
 
         // 删除未被账本引用的附件，避免试用配额与磁盘膨胀
         try {
@@ -105,6 +143,12 @@ final class LedgerService
             // GC 失败不影响账本保存
         }
 
-        return ['updated_at' => $updatedAt, 'revision' => $newRev];
+        $result = ['updated_at' => $updatedAt, 'revision' => $newRev, 'rounds' => $rounds];
+        if ($messageId !== null && is_array($note)) {
+            $result['message_id'] = $messageId;
+            $result['note_title'] = (string)$note['title'];
+            $result['note_body'] = (string)$note['body'];
+        }
+        return $result;
     }
 }

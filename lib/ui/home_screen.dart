@@ -211,6 +211,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           );
                           if (shouldDelete != true) return false;
+                          if (round.driverLocked) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('已对账的圈次不能删除，需管理员关闭交账')),
+                              );
+                            }
+                            return false;
+                          }
                           if (!context.mounted) return false;
                           final c = context.read<LedgerController>();
                           final idx =
@@ -281,6 +289,7 @@ class _HomeScreenState extends State<HomeScreen> {
           initial: round.copy(),
           money: ctrl.money,
           allRounds: ctrl.book.rounds,
+          readOnly: round.driverLocked,
           onReplace: (updated) => ctrl.replaceTrip(updated),
         ),
       ),
@@ -334,9 +343,16 @@ class _TripCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  _StatusPill(
-                    text: round.isReconciled ? '已交账' : '未交账',
-                    ok: round.isReconciled,
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      _StatusPill(
+                        text: round.isReconciled ? '已交账' : '未交账',
+                        ok: round.isReconciled,
+                      ),
+                      if (round.isAudited)
+                        const _StatusPill(text: '已对账', ok: true),
+                    ],
                   ),
                 ],
               ),

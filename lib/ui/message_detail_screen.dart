@@ -164,6 +164,7 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
           initial: found!.copy(),
           money: ctrl.money,
           allRounds: ctrl.book.rounds,
+          readOnly: found!.driverLocked,
           onReplace: (updated) => ctrl.replaceTrip(updated),
         ),
       ),

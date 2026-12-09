@@ -11,6 +11,7 @@ require $root . '/lib/AttachmentService.php';
 require $root . '/lib/EntitlementService.php';
 require $root . '/lib/AuthService.php';
 require $root . '/lib/LedgerService.php';
+require $root . '/lib/LedgerGuard.php';
 require $root . '/lib/SnapshotService.php';
 require $root . '/lib/AppControlService.php';
 require $root . '/lib/MessageService.php';
@@ -643,6 +644,32 @@ if (strpos($uri, '/api/') === 0) {
             JsonResponse::send(['ok' => true, 'message_id' => $msgId, 'images' => $images]);
         }
 
+        if (preg_match('#^/api/admin/messages/(\d+)/images$#', $uri, $m) && $method === 'POST') {
+            AdminAuthService::requirePermission($admin, 'messages.send');
+            $msgId = (int)$m[1];
+            $stmt = $pdo->prepare('SELECT id, meta_json FROM messages WHERE id=?');
+            $stmt->execute([$msgId]);
+            $row = $stmt->fetch();
+            if (!$row) {
+                JsonResponse::error('说明不存在', 404);
+            }
+            $meta = [];
+            if (!empty($row['meta_json'])) {
+                $decoded = json_decode((string)$row['meta_json'], true);
+                if (is_array($decoded)) {
+                    $meta = $decoded;
+                }
+            }
+            $images = MessageService::saveUploadedImages($cfg, $msgId);
+            $prev = isset($meta['images']) && is_array($meta['images']) ? $meta['images'] : [];
+            $meta['images'] = array_values(array_merge($prev, $images));
+            $pdo->prepare('UPDATE messages SET meta_json=? WHERE id=?')->execute([
+                json_encode($meta, JSON_UNESCAPED_UNICODE) ?: '{}',
+                $msgId,
+            ]);
+            JsonResponse::send(['ok' => true, 'message_id' => $msgId, 'images' => $meta['images']]);
+        }
+
         if ($uri === '/api/admin/ws-status' && $method === 'GET') {
             AdminAuthService::requirePermission($admin, 'dashboard.read');
             JsonResponse::send(['websocket' => RealtimeHub::status($cfg)]);
@@ -1106,11 +1133,14 @@ if (strpos($uri, '/api/') === 0) {
             }
             if ($method === 'PUT' || $method === 'POST') {
                 AdminAuthService::requirePermission($admin, 'ledger.write');
-                $result = AdminService::putUserLedger($pdo, $userId, readJsonBody());
+                $result = AdminService::putUserLedger($pdo, $userId, readJsonBody(), $admin);
                 if ($result === null) {
                     JsonResponse::error('用户不存在', 404);
                 }
-                AppControlService::audit($pdo, $adminId, 'ADMIN_LEDGER_PUT', 'user', (string)$userId, []);
+                AdminService::notifyLedgerNote($pdo, $cfg, $userId, $result);
+                AppControlService::audit($pdo, $adminId, 'ADMIN_LEDGER_PUT', 'user', (string)$userId, [
+                    'message_id' => $result['message_id'] ?? null,
+                ]);
                 JsonResponse::send($result);
             }
         }
@@ -1192,10 +1222,11 @@ if (strpos($uri, '/admin/api/') === 0) {
         }
         if ($method === 'PUT' || $method === 'POST') {
             AdminAuthService::requirePermission($sessionAdmin, 'ledger.write');
-            $result = AdminService::putUserLedger($pdo, $userId, readJsonBody());
+            $result = AdminService::putUserLedger($pdo, $userId, readJsonBody(), $sessionAdmin);
             if ($result === null) {
                 JsonResponse::error('用户不存在', 404);
             }
+            AdminService::notifyLedgerNote($pdo, $cfg, $userId, $result);
             JsonResponse::send($result);
         }
     }
@@ -1591,6 +1622,7 @@ if (preg_match('#^/admin/users/(\d+)/ledger$#', $uri, $m) && $method === 'GET') 
         'message' => (string)($_GET['msg'] ?? ''),
         'canOps' => AdminAuthService::can($sessionAdmin, 'devices.write')
             || AdminAuthService::can($sessionAdmin, 'snapshots.restore'),
+        'adminRole' => (string)($sessionAdmin['role'] ?? 'operator'),
     ]);
 }
 

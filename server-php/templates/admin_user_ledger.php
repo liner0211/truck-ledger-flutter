@@ -47,7 +47,8 @@
       mode: 'admin',
       userId: <?= (int)$userId ?>,
       username: <?= json_encode($user['username'] ?? '', JSON_UNESCAPED_UNICODE) ?>,
-      initialLedger: <?= json_encode($ledger, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS) ?>
+      initialLedger: <?= json_encode($ledger, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS) ?>,
+      adminRole: <?= json_encode($adminRole ?? 'operator', JSON_UNESCAPED_UNICODE) ?>
     };
   </script>
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>

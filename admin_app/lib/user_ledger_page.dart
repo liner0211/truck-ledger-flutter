@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -27,14 +28,13 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
   bool _saving = false;
   double? _progress;
   String _progressMessage = '';
-  TripLedger? _lastEdited;
-
   int get _userId => (widget.user['id'] as num).toInt();
   String get _username => '${widget.user['username'] ?? ''}';
   bool get _canWrite =>
       context.read<AdminSession>().admin?.can('ledger.write') == true;
   bool get _canMessage =>
       context.read<AdminSession>().admin?.can('messages.send') == true;
+  bool get _isSuper => context.read<AdminSession>().admin?.isSuper == true;
 
   String _money(double v) => '¥${v.toStringAsFixed(2)}';
 
@@ -119,7 +119,15 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     }
   }
 
-  Future<void> _persistBook(LedgerBook book, {TripLedger? edited}) async {
+  String _contentSig(TripLedger t) {
+    final j = Map<String, dynamic>.from(t.toJson());
+    j.remove('isReconciled');
+    j.remove('isAudited');
+    j.remove('isSalarySettled');
+    return jsonEncode(j);
+  }
+
+  Future<void> _persistBook(LedgerBook book, {_ChangeNote? note}) async {
     if (!_canWrite) return;
     setState(() => _saving = true);
     try {
@@ -134,12 +142,32 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
           await api.uploadAttachment(_userId, name, await f.readAsBytes());
         } catch (_) {}
       }
-      _setProgress('保存账本…', 0.95);
+      _setProgress(note == null ? '保存账本…' : '发送说明并保存…', 0.95);
       final payload = book.toJson();
       if (_meta?['revision'] != null) {
         payload['revision'] = _meta!['revision'];
       }
+      if (note != null) {
+        payload['change_note'] = {
+          'title': note.title,
+          'body': note.body,
+          'trip_id': note.tripId,
+          'trip_title': note.tripTitle,
+        };
+      }
       final saved = await api.putUserLedger(_userId, payload);
+      final messageId = (saved['message_id'] as num?)?.toInt();
+      if (note != null && messageId != null && note.images.isNotEmpty) {
+        try {
+          await api.attachReconcileImages(messageId, note.images);
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('账单已保存，说明已发出，图片上传失败：$e')),
+            );
+          }
+        }
+      }
       final next = LedgerBook.fromJson(saved);
       if (!mounted) return;
       setState(() {
@@ -151,10 +179,9 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
         _saving = false;
         _progress = null;
         _progressMessage = '';
-        _lastEdited = edited;
       });
-      if (_canMessage && edited != null && mounted) {
-        await _promptReconcileNote(edited);
+      if (note != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('说明已发送，修改已保存')));
       }
     } catch (e) {
       if (!mounted) return;
@@ -168,24 +195,7 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     }
   }
 
-  Future<void> _promptReconcileNote(TripLedger trip) async {
-    final send = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('发送对账说明？'),
-        content: Text('已保存圈次「${trip.title}」。是否向司机发送说明（可附图）？'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('跳过')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('编写说明')),
-        ],
-      ),
-    );
-    if (send == true && mounted) {
-      await _composeReconcileNote(trip);
-    }
-  }
-
-  Future<void> _composeReconcileNote(TripLedger trip) async {
+  Future<_ChangeNote?> _collectChangeNote(TripLedger trip, {required bool requiredNote}) async {
     final titleCtrl = TextEditingController(text: '对账说明 · ${trip.title}');
     final bodyCtrl = TextEditingController();
     final images = <({String filename, List<int> bytes})>[];
@@ -193,10 +203,11 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
 
     final ok = await showDialog<bool>(
       context: context,
+      barrierDismissible: !requiredNote,
       builder: (c) {
         return StatefulBuilder(
           builder: (c, setLocal) => AlertDialog(
-            title: const Text('对账说明'),
+            title: Text(requiredNote ? '填写修改说明' : '对账说明'),
             content: SizedBox(
               width: 420,
               child: SingleChildScrollView(
@@ -204,7 +215,12 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text('引用：${trip.title}', style: Theme.of(c).textTheme.bodySmall),
+                    Text(
+                      requiredNote
+                          ? '会计修改「${trip.title}」必须先发说明，司机收到后修改才会保存。'
+                          : '引用：${trip.title}',
+                      style: Theme.of(c).textTheme.bodySmall,
+                    ),
                     const SizedBox(height: 8),
                     TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: '标题')),
                     TextField(
@@ -242,22 +258,48 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
               ),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('发送')),
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: Text(requiredNote ? '取消修改' : '取消'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (titleCtrl.text.trim().isEmpty || bodyCtrl.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(c).showSnackBar(
+                      const SnackBar(content: Text('请填写标题和说明')),
+                    );
+                    return;
+                  }
+                  Navigator.pop(c, true);
+                },
+                child: Text(requiredNote ? '发送并保存' : '发送'),
+              ),
             ],
           ),
         );
       },
     );
-    if (ok != true || !mounted) return;
+    if (ok != true) return null;
+    return _ChangeNote(
+      title: titleCtrl.text.trim(),
+      body: bodyCtrl.text.trim(),
+      tripId: trip.id,
+      tripTitle: trip.title,
+      images: List.of(images),
+    );
+  }
+
+  Future<void> _composeReconcileNote(TripLedger trip) async {
+    final note = await _collectChangeNote(trip, requiredNote: false);
+    if (note == null || !mounted) return;
     try {
       await context.read<AdminSession>().api.sendReconcileMessage(
             _userId,
-            title: titleCtrl.text.trim(),
-            body: bodyCtrl.text.trim(),
-            tripId: trip.id,
-            tripTitle: trip.title,
-            images: images,
+            title: note.title,
+            body: note.body,
+            tripId: note.tripId,
+            tripTitle: note.tripTitle,
+            images: note.images,
           );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('对账说明已发送')));
@@ -272,14 +314,39 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     if (book == null) return;
     final idx = book.rounds.indexWhere((e) => e.id == updated.id);
     if (idx < 0) return;
+    final prev = book.rounds[idx];
+    if (!updated.isReconciled) updated.isAudited = false;
+    final contentChanged = _contentSig(prev) != _contentSig(updated);
+    _ChangeNote? note;
+    if (!_isSuper && contentChanged) {
+      note = await _collectChangeNote(updated, requiredNote: true);
+      if (note == null) {
+        if (mounted) await _load();
+        return;
+      }
+    }
     final next = book.copy();
     next.rounds[idx] = updated.copy();
     setState(() => _book = next);
-    await _persistBook(next, edited: updated);
+    await _persistBook(next, note: note);
+  }
+
+  Future<void> _setAudited(TripLedger round, bool audited) async {
+    final next = round.copy();
+    next.isAudited = audited;
+    if (audited) next.isReconciled = true;
+    await _replaceTrip(next);
+  }
+
+  Future<void> _closeReconcile(TripLedger round) async {
+    final next = round.copy();
+    next.isReconciled = false;
+    next.isAudited = false;
+    await _replaceTrip(next);
   }
 
   Future<void> _addRound() async {
-    if (!_canWrite) return;
+    if (!_canWrite || !_isSuper) return;
     final r = await Navigator.push<TripMetaResult>(
       context,
       MaterialPageRoute(builder: (_) => const TripMetaEditorPage(start: '', end: '')),
@@ -293,7 +360,7 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     final next = book.copy();
     next.rounds.insert(0, trip);
     setState(() => _book = next);
-    await _persistBook(next, edited: trip);
+    await _persistBook(next);
     if (!mounted) return;
     await _openDetail(trip);
   }
@@ -359,7 +426,8 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final rounds = _book?.rounds ?? const <TripLedger>[];
+    final allRounds = _book?.rounds ?? const <TripLedger>[];
+    final rounds = _isSuper ? allRounds : allRounds.where((r) => r.isReconciled).toList();
     final theme = Theme.of(context);
     final showBar = _progress != null || _saving;
 
@@ -367,12 +435,6 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
       appBar: AppBar(
         title: Text('账本 · $_username'),
         actions: [
-          if (_canMessage && _lastEdited != null)
-            IconButton(
-              tooltip: '发送对账说明',
-              onPressed: () => _composeReconcileNote(_lastEdited!),
-              icon: const Icon(Icons.outgoing_mail),
-            ),
           IconButton(
             tooltip: '导出 Excel',
             onPressed: _book == null || _busy ? null : _exportExcel,
@@ -401,7 +463,7 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
               )
             : null,
       ),
-      floatingActionButton: _canWrite && !_busy
+      floatingActionButton: _canWrite && _isSuper && !_busy
           ? FloatingActionButton.extended(
               onPressed: _addRound,
               icon: const Icon(Icons.add),
@@ -430,15 +492,24 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                       child: Text(
-                        '与客户端相同编辑 · rev ${_meta?['revision'] ?? '—'} · '
-                        '共 ${rounds.length} 个圈次'
+                        _isSuper
+                            ? '开发者可查看并修改全部圈次，修改不必发说明'
+                            : '会计只显示司机已打开交账的圈次；改账必须先发说明',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: Text(
+                        'rev ${_meta?['revision'] ?? '—'} · 显示 ${rounds.length} 个圈次'
+                        '${_isSuper ? '' : ' / 共 ${allRounds.length}'}'
                         '${_canWrite ? '' : ' · 只读'}',
                         style: theme.textTheme.bodySmall,
                       ),
                     ),
                     Expanded(
                       child: rounds.isEmpty
-                          ? const Center(child: Text('暂无圈次'))
+                          ? Center(child: Text(_isSuper ? '暂无圈次' : '暂无已交账圈次'))
                           : ListView.builder(
                               padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
                               itemCount: rounds.length,
@@ -509,10 +580,25 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                                                 label: Text(round.isReconciled ? '已交账' : '未交账'),
                                                 visualDensity: VisualDensity.compact,
                                               ),
+                                              if (round.isAudited)
+                                                const Chip(
+                                                  label: Text('已对账'),
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
                                               Chip(
                                                 label: Text(round.isSalarySettled ? '工资已结' : '工资未结'),
                                                 visualDensity: VisualDensity.compact,
                                               ),
+                                              if (_canWrite && round.isReconciled && !round.isAudited)
+                                                ActionChip(
+                                                  label: const Text('标记已对账'),
+                                                  onPressed: () => _setAudited(round, true),
+                                                ),
+                                              if (_canWrite && round.isReconciled)
+                                                ActionChip(
+                                                  label: const Text('关闭交账'),
+                                                  onPressed: () => _closeReconcile(round),
+                                                ),
                                               if (_canMessage)
                                                 ActionChip(
                                                   label: const Text('发说明'),
@@ -532,4 +618,20 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                 ),
     );
   }
+}
+
+class _ChangeNote {
+  _ChangeNote({
+    required this.title,
+    required this.body,
+    required this.tripId,
+    required this.tripTitle,
+    required this.images,
+  });
+
+  final String title;
+  final String body;
+  final String tripId;
+  final String tripTitle;
+  final List<({String filename, List<int> bytes})> images;
 }

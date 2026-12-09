@@ -324,7 +324,8 @@ class _MonthlySummaryScreenState extends State<MonthlySummaryScreen> {
                   ),
                   subtitle: Text(
                     '${TripDate.monthLabel(TripDate.monthKey(scopedRounds[i]))} · '
-                    '${scopedRounds[i].isReconciled ? '已交账' : '未交账'} · '
+                    '${scopedRounds[i].isReconciled ? '已交账' : '未交账'}'
+                    '${scopedRounds[i].isAudited ? ' · 已对账' : ''} · '
                     '${scopedRounds[i].isSalarySettled ? '工资已发' : '工资未发'}',
                   ),
                   trailing: Column(
@@ -353,6 +354,7 @@ class _MonthlySummaryScreenState extends State<MonthlySummaryScreen> {
                           initial: round.copy(),
                           money: ctrl.money,
                           allRounds: ctrl.book.rounds,
+                          readOnly: round.driverLocked,
                           onReplace: (updated) => ctrl.replaceTrip(updated),
                         ),
                       ),

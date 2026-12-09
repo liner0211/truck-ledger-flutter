@@ -349,12 +349,43 @@ final class AdminService
         return LedgerService::get($pdo, $userId);
     }
 
-    public static function putUserLedger(PDO $pdo, int $userId, array $body): ?array
+    public static function putUserLedger(PDO $pdo, int $userId, array $body, ?array $admin = null): ?array
     {
         if (self::getUser($pdo, $userId) === null) {
             return null;
         }
-        return LedgerService::put($pdo, $userId, $body, null, !empty($body['force']) || !array_key_exists('base_revision', $body), true);
+        $role = (string)($admin['role'] ?? AdminAuthService::ROLE_OPERATOR);
+        $writer = $role === AdminAuthService::ROLE_SUPER ? 'super' : 'operator';
+        return LedgerService::put(
+            $pdo,
+            $userId,
+            $body,
+            null,
+            !empty($body['force']) || !array_key_exists('base_revision', $body),
+            true,
+            $writer,
+            $admin
+        );
+    }
+
+    /** 会计改账说明已写入后，通知司机。失败不影响账本。 */
+    public static function notifyLedgerNote(PDO $pdo, array $cfg, int $userId, array $result): void
+    {
+        if (empty($result['message_id'])) {
+            return;
+        }
+        $title = (string)($result['note_title'] ?? '对账说明');
+        $body = (string)($result['note_body'] ?? '');
+        try {
+            PushService::sendToUser($pdo, $cfg, $userId, $title, $body);
+            RealtimeHub::inboxUpdated($cfg, $userId, 'created', [
+                'message_id' => (int)$result['message_id'],
+                'title' => $title,
+                'preview' => mb_substr($body, 0, 80),
+            ]);
+        } catch (Throwable $e) {
+            // 说明与账本已落库，推送失败不回滚
+        }
     }
 
     public static function deleteUser(PDO $pdo, array $cfg, int $userId): ?string

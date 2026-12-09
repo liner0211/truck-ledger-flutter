@@ -14,6 +14,8 @@
     cfg.userId = Number(cfg.userId || 0) || fromUrl;
   }
   const isAdmin = cfg.mode === 'admin';
+  const isOperator = isAdmin && cfg.adminRole === 'operator';
+  const tripLocked = (r) => !!(r && r.isAudited && r.isReconciled);
 
   function encodeSwiftDate(d) {
     const t = d instanceof Date ? d : new Date(d);
@@ -325,10 +327,11 @@ ${wageLine}`;
       return this.request(this.ledgerPath());
     }
 
-    async putLedger(rounds, baseRevision, force) {
+    async putLedger(rounds, baseRevision, force, changeNote) {
       const body = { rounds };
       if (baseRevision != null && baseRevision !== undefined) body.base_revision = baseRevision;
       if (force) body.force = true;
+      if (changeNote) body.change_note = changeNote;
       return this.request(this.ledgerPath(), {
         method: 'PUT',
         body: JSON.stringify(body),
@@ -399,6 +402,10 @@ ${wageLine}`;
 
     applyLedgerPayload(data) {
       this.book = { rounds: (data && data.rounds) || [] };
+      this.baselineById = {};
+      this.book.rounds.forEach((r) => {
+        this.baselineById[r.id] = JSON.parse(JSON.stringify(r));
+      });
       this.updatedAt = (data && data.updated_at) || 0;
       this.revision = (data && data.revision) || 0;
       this.sortRounds();
@@ -481,6 +488,31 @@ ${wageLine}`;
       if (btn) btn.disabled = false;
     }
 
+    contentSig(r) {
+      const c = JSON.parse(JSON.stringify(r || {}));
+      delete c.isReconciled;
+      delete c.isAudited;
+      delete c.isSalarySettled;
+      return JSON.stringify(c);
+    }
+
+    operatorChangedTripId() {
+      const base = this.baselineById || {};
+      const now = this.book.rounds || [];
+      const nowIds = new Set(now.map((r) => r.id));
+      for (const id of Object.keys(base)) {
+        const prev = base[id];
+        if (!prev || !prev.isReconciled) continue;
+        if (!nowIds.has(id)) return id;
+        const cur = now.find((r) => r.id === id);
+        if (this.contentSig(prev) !== this.contentSig(cur)) return id;
+      }
+      for (const r of now) {
+        if (!base[r.id]) return r.id;
+      }
+      return '';
+    }
+
     /** 与 App 每次编辑后 _commit 一致：自动上传并保存云端 */
     async commit() {
       await this.save({ quiet: true });
@@ -496,11 +528,40 @@ ${wageLine}`;
           await this.api.uploadAttachment(name, blob);
         }
         const force = !!opts.force;
-        const data = await this.api.putLedger(this.book.rounds, this.revision || 0, force);
-        this.updatedAt = data.updated_at || Date.now();
-        this.revision = data.revision != null ? data.revision : (this.revision || 0) + 1;
-        this.pendingUploads.clear();
-        this.dirty = false;
+        let changeNote = null;
+        if (isOperator) {
+          const changedId = this.operatorChangedTripId();
+          if (changedId) {
+            const text = window.prompt('会计修改账单必须填写说明。司机会收到这条说明，发送后才会保存。取消则放弃本次修改。');
+            if (!text || !String(text).trim()) {
+              this.toast('未发送说明，修改未保存');
+              await this.loadLedger();
+              this.view = 'home';
+              this.render();
+              return;
+            }
+            const trip = this.book.rounds.find((r) => r.id === changedId);
+            changeNote = {
+              title: '对账说明' + (trip && trip.title ? ' · ' + trip.title : ''),
+              body: String(text).trim(),
+              trip_id: changedId,
+              trip_title: trip ? (trip.title || '') : '',
+            };
+          }
+        }
+        const data = await this.api.putLedger(this.book.rounds, this.revision || 0, force, changeNote);
+        if (data && Array.isArray(data.rounds)) {
+          this.applyLedgerPayload(data);
+        } else {
+          this.updatedAt = data.updated_at || Date.now();
+          this.revision = data.revision != null ? data.revision : (this.revision || 0) + 1;
+          this.pendingUploads.clear();
+          this.dirty = false;
+          this.baselineById = {};
+          (this.book.rounds || []).forEach((r) => {
+            this.baselineById[r.id] = JSON.parse(JSON.stringify(r));
+          });
+        }
         this.syncStatus = `已同步 rev ${this.revision} · ${fmtDate(new Date(this.updatedAt))}`;
         if (!opts.quiet) this.toast('已保存到云端');
         this.render();
@@ -709,15 +770,20 @@ ${wageLine}`;
     }
 
     renderHome() {
+      const visibleRounds = isOperator
+        ? this.book.rounds.filter((r) => r.isReconciled)
+        : this.book.rounds;
       const title = isAdmin
-        ? `管理 · ${esc(cfg.username || '用户')} 的账本（${this.book.rounds.length} 圈 · rev ${this.revision}）`
+        ? `管理 · ${esc(cfg.username || '用户')} 的账本（${isOperator ? '已交账 ' + visibleRounds.length + ' / ' : ''}${this.book.rounds.length} 圈 · rev ${this.revision}）`
         : `圈次总览`;
-      const rounds = this.book.rounds;
+      const rounds = visibleRounds;
       const rows = rounds.length
         ? rounds.map((r) => {
             const p = calculateProfit(r);
             const reconcileLabel = r.isReconciled ? '已交账' : '未交账';
             const salaryLabel = r.isSalarySettled ? '已工资结算' : '未工资结算';
+            const auditedChip = r.isAudited ? '<span class="chip ok">已对账</span>' : '';
+            const hideDel = (!isAdmin && tripLocked(r));
             return `<div class="round-card-wrap">
               <button type="button" class="round-card" data-id="${esc(r.id)}">
                 <div class="round-title-row">
@@ -731,13 +797,14 @@ ${wageLine}`;
                 </div>
                 <div class="chip-row">
                   <span class="chip ${r.isReconciled ? 'ok' : ''}">${reconcileLabel}</span>
+                  ${auditedChip}
                   <span class="chip ${r.isSalarySettled ? 'ok' : ''}">${salaryLabel}</span>
                 </div>
               </button>
-              <button type="button" class="round-del" data-del="${esc(r.id)}" title="删除">×</button>
+              ${hideDel ? '' : `<button type="button" class="round-del" data-del="${esc(r.id)}" title="删除">×</button>`}
             </div>`;
           }).join('')
-        : '<p class="empty">暂无圈次，点击右上角 ＋ 新建</p>';
+        : `<p class="empty">${isOperator ? '暂无已交账圈次' : '暂无圈次，点击右上角 ＋ 新建'}</p>`;
 
       const statusLine = this.syncStatus || (this.updatedAt ? `云端更新：${fmtDate(new Date(this.updatedAt))}` : '');
 
@@ -751,7 +818,7 @@ ${wageLine}`;
             ${isAdmin ? '<a class="btn" href="/admin/dashboard">返回</a>' : ''}
             <button type="button" class="btn" id="btn-more" title="更多">⋯</button>
             <button type="button" class="btn" id="btn-sort" title="排序">${this.sortAsc ? '↑' : '↓'}</button>
-            <button type="button" class="btn primary" id="btn-add">＋</button>
+            ${isOperator ? '' : '<button type="button" class="btn primary" id="btn-add">＋</button>'}
           </div>
         </header>
         <main class="content">
@@ -773,12 +840,17 @@ ${wageLine}`;
           ev.stopPropagation();
           const id = el.dataset.del;
           const trip = this.book.rounds.find((r) => r.id === id);
+          if (!isAdmin && tripLocked(trip)) {
+            this.toast('已对账的圈次不能删除，需管理员关闭交账');
+            return;
+          }
           if (!confirm(`确定删除「${trip?.title || '圈次'}」？删除后不可恢复。`)) return;
           this.book.rounds = this.book.rounds.filter((r) => r.id !== id);
           await this.commit();
         });
       });
-      document.getElementById('btn-add').addEventListener('click', () => this.promptNewRound());
+      const addBtn = document.getElementById('btn-add');
+      if (addBtn) addBtn.addEventListener('click', () => this.promptNewRound());
       document.getElementById('btn-sort').addEventListener('click', () => {
         this.sortAsc = !this.sortAsc;
         this.sortRounds();
@@ -988,6 +1060,8 @@ ${wageLine}`;
       this.root.innerHTML = '<div class="center-msg">加载中…</div>';
       await this.preloadAttachments(trip);
       const sum = calculateProfit(trip);
+      const lock = !isAdmin && tripLocked(trip);
+      const delBtn = (attr) => lock ? '' : `<button type="button" class="icon-del" ${attr} title="删除">🗑</button>`;
 
       const legList = (trip.routeLegs || []).map((leg, i) => {
         const freightPart = leg.freightExpression
@@ -1000,7 +1074,7 @@ ${wageLine}`;
             <div class="tile-sub">${esc(sub)}</div>
           </div>
           ${this.attSlotsHtml(leg.attachments)}
-          <button type="button" class="icon-del" data-del-leg="${i}" title="删除">🗑</button>
+          ${delBtn(`data-del-leg="${i}"`)}
         </div>`;
       }).join('') || '<p class="empty-sm">暂无路线，点右上角 ＋ 新增</p>';
 
@@ -1020,7 +1094,7 @@ ${wageLine}`;
               <div class="tile-sub">${esc(sub)}</div>
             </div>
             ${this.attSlotsHtml(item.attachments)}
-            <button type="button" class="icon-del" data-del-exp="${gi}" title="删除">🗑</button>
+            ${delBtn(`data-del-exp="${gi}"`)}
           </div>`;
         }).join('');
       };
@@ -1031,7 +1105,7 @@ ${wageLine}`;
           <div class="tile-sub">${money(a.amount)}</div>
         </div>
         ${this.attSlotsHtml(a.attachments)}
-        <button type="button" class="icon-del" data-del-adv="${i}" title="删除">🗑</button>
+        ${delBtn(`data-del-adv="${i}"`)}
       </div>`).join('') || '<p class="empty-sm">暂无现金支取</p>';
 
       this.root.innerHTML = `
@@ -1039,17 +1113,21 @@ ${wageLine}`;
           <button type="button" class="btn" id="btn-back">← 返回</button>
           <div class="topbar-title">${esc(trip.title)}</div>
           <div class="topbar-actions">
-            <button type="button" class="btn" id="btn-add-item" title="新增">＋</button>
-            <button type="button" class="btn" id="btn-meta" title="编辑圈次">圈次</button>
+            ${lock ? '' : '<button type="button" class="btn" id="btn-add-item" title="新增">＋</button>'}
+            ${lock ? '' : '<button type="button" class="btn" id="btn-meta" title="编辑圈次">圈次</button>'}
           </div>
         </header>
         <main class="content detail">
+          ${lock ? '<p class="muted">已对账，不能修改或删除。管理员关闭交账后才能再改。</p>' : ''}
           <p class="section-label">本圈结算</p>
           <section class="card"><pre class="summary-pre">${esc(summaryBody(sum))}</pre></section>
           <p class="section-label">交账与工资状态</p>
           <section class="card">
-            <label class="switch-row"><div><div>是否已交账</div><div class="muted">${trip.isReconciled ? '已交账' : '未交账'}</div></div><input type="checkbox" id="f-recon" ${trip.isReconciled ? 'checked' : ''}></label>
-            <label class="switch-row"><div><div>是否已工资结算</div><div class="muted">${trip.isSalarySettled ? '已结算' : '未结算'}</div></div><input type="checkbox" id="f-salary" ${trip.isSalarySettled ? 'checked' : ''}></label>
+            ${trip.isAudited ? '<p class="muted">已对账</p>' : ''}
+            <label class="switch-row"><div><div>是否已交账</div><div class="muted">${trip.isReconciled ? '已交账' : '未交账'}</div></div><input type="checkbox" id="f-recon" ${trip.isReconciled ? 'checked' : ''} ${lock ? 'disabled' : ''}></label>
+            <label class="switch-row"><div><div>是否已工资结算</div><div class="muted">${trip.isSalarySettled ? '已结算' : '未结算'}</div></div><input type="checkbox" id="f-salary" ${trip.isSalarySettled ? 'checked' : ''} ${lock ? 'disabled' : ''}></label>
+            ${isAdmin && trip.isReconciled && !trip.isAudited ? '<button type="button" class="btn" id="btn-mark-audit">标记已对账</button>' : ''}
+            ${isAdmin && trip.isReconciled ? '<button type="button" class="btn" id="btn-close-recon">关闭交账</button>' : ''}
           </section>
           <p class="section-label">路线明细（含运费、信息费）</p>
           <section class="card list-card">${legList}</section>
@@ -1062,25 +1140,43 @@ ${wageLine}`;
           <p class="section-label">现金支取</p>
           <section class="card list-card">${advances}</section>
           <section class="card danger-zone">
-            <button type="button" class="btn danger" id="btn-del-trip">删除本圈次</button>
+            ${lock ? '' : '<button type="button" class="btn danger" id="btn-del-trip">删除本圈次</button>'}
           </section>
         </main>`;
 
       await this.hydrateAttachmentSlots(this.root);
       document.getElementById('btn-back').addEventListener('click', () => { this.view = 'home'; this.render(); });
-      document.getElementById('btn-add-item').addEventListener('click', () => this.showAddSheet(trip));
-      document.getElementById('btn-meta').addEventListener('click', () => this.editTripMeta(trip));
-      document.getElementById('f-recon').addEventListener('change', async (e) => {
+      const addItem = document.getElementById('btn-add-item');
+      if (addItem) addItem.addEventListener('click', () => this.showAddSheet(trip));
+      const metaBtn = document.getElementById('btn-meta');
+      if (metaBtn) metaBtn.addEventListener('click', () => this.editTripMeta(trip));
+      const recon = document.getElementById('f-recon');
+      if (recon && !lock) recon.addEventListener('change', async (e) => {
         trip.isReconciled = e.target.checked;
+        if (!trip.isReconciled) trip.isAudited = false;
         await this.commit();
       });
-      document.getElementById('f-salary').addEventListener('change', async (e) => {
+      const salary = document.getElementById('f-salary');
+      if (salary && !lock) salary.addEventListener('change', async (e) => {
         trip.isSalarySettled = e.target.checked;
+        await this.commit();
+      });
+      const markAudit = document.getElementById('btn-mark-audit');
+      if (markAudit) markAudit.addEventListener('click', async () => {
+        trip.isReconciled = true;
+        trip.isAudited = true;
+        await this.commit();
+      });
+      const closeRecon = document.getElementById('btn-close-recon');
+      if (closeRecon) closeRecon.addEventListener('click', async () => {
+        trip.isReconciled = false;
+        trip.isAudited = false;
         await this.commit();
       });
 
       this.root.querySelectorAll('[data-edit-leg]').forEach((el) => {
         el.addEventListener('click', (ev) => {
+          if (lock) return;
           if (ev.target.closest('.icon-del') || ev.target.closest('.inline-thumbs')) return;
           this.editLeg(trip, Number(el.dataset.editLeg));
         });
@@ -1094,6 +1190,7 @@ ${wageLine}`;
       });
       this.root.querySelectorAll('[data-edit-exp]').forEach((el) => {
         el.addEventListener('click', (ev) => {
+          if (lock) return;
           if (ev.target.closest('.icon-del') || ev.target.closest('.inline-thumbs')) return;
           const gi = Number(el.dataset.editExp);
           if (el.dataset.cat === '高速费') this.splitMixedTollIfNeeded(trip, gi);
@@ -1109,6 +1206,7 @@ ${wageLine}`;
       });
       this.root.querySelectorAll('[data-edit-adv]').forEach((el) => {
         el.addEventListener('click', (ev) => {
+          if (lock) return;
           if (ev.target.closest('.icon-del') || ev.target.closest('.inline-thumbs')) return;
           this.editAdvance(trip, Number(el.dataset.editAdv));
         });
@@ -1120,7 +1218,9 @@ ${wageLine}`;
           await this.commit();
         });
       });
-      document.getElementById('btn-del-trip').addEventListener('click', async () => {
+      const delTrip = document.getElementById('btn-del-trip');
+      if (delTrip) delTrip.addEventListener('click', async () => {
+        if (lock) return;
         if (!confirm('确定删除本圈次？')) return;
         this.book.rounds = this.book.rounds.filter((r) => r.id !== trip.id);
         this.view = 'home';

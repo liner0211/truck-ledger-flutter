@@ -336,6 +336,23 @@ class AdminApi {
     }
   }
 
+  Future<void> attachReconcileImages(
+    int messageId,
+    List<({String filename, List<int> bytes})> images,
+  ) async {
+    if (images.isEmpty) return;
+    final req = http.MultipartRequest('POST', _u('/api/admin/messages/$messageId/images'));
+    req.headers.addAll(_authOnlyHeaders);
+    for (final img in images) {
+      req.files.add(http.MultipartFile.fromBytes('images', img.bytes, filename: img.filename));
+    }
+    final streamed = await req.send().timeout(const Duration(seconds: 90));
+    final res = await http.Response.fromStream(streamed);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw AdminApiException('图片上传失败（${res.statusCode}）', statusCode: res.statusCode);
+    }
+  }
+
   Future<Map<String, dynamic>> checkAdminAppUpdate(String appVersion) async {
     final uri = _u('/api/admin/app/check');
     final res = await http

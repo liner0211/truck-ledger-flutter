@@ -291,6 +291,7 @@ class TripLedger {
     required this.createdAt,
     required this.isReconciled,
     required this.isSalarySettled,
+    this.isAudited = false,
     required this.routeLegs,
     required this.expenses,
     required this.cashAdvances,
@@ -303,6 +304,10 @@ class TripLedger {
   DateTime createdAt;
   bool isReconciled;
   bool isSalarySettled;
+  /// 会计审阅完成。与仍处于交账同时成立时，司机不能改、不能删。
+  bool isAudited;
+
+  bool get driverLocked => isAudited && isReconciled;
   List<RouteLeg> routeLegs;
   List<ExpenseItem> expenses;
   List<CashAdvance> cashAdvances;
@@ -315,6 +320,7 @@ class TripLedger {
         createdAt: createdAt,
         isReconciled: isReconciled,
         isSalarySettled: isSalarySettled,
+        isAudited: isAudited,
         routeLegs: routeLegs.map((e) => e.copy()).toList(),
         expenses: expenses.map((e) => e.copy()).toList(),
         cashAdvances: cashAdvances.map((e) => e.copy()).toList(),
@@ -341,6 +347,7 @@ class TripLedger {
         'createdAt': encodeSwiftJsonDate(createdAt),
         'isReconciled': isReconciled,
         'isSalarySettled': isSalarySettled,
+        'isAudited': isAudited,
         'routeLegs': routeLegs.map((e) => e.toJson()).toList(),
         'expenses': expenses.map((e) => e.toJson()).toList(),
         'cashAdvances': cashAdvances.map((e) => e.toJson()).toList(),
@@ -354,6 +361,7 @@ class TripLedger {
         createdAt: decodeJsonDate(j['createdAt']),
         isReconciled: j['isReconciled'] as bool? ?? false,
         isSalarySettled: j['isSalarySettled'] as bool? ?? false,
+        isAudited: j['isAudited'] as bool? ?? false,
         routeLegs: (j['routeLegs'] as List?)
                 ?.map((e) => RouteLeg.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList() ??

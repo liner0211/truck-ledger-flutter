@@ -19,11 +19,14 @@ class TripDetailScreen extends StatefulWidget {
     required this.onReplace,
     required this.money,
     this.allRounds = const [],
+    this.readOnly = false,
   });
 
   final TripLedger initial;
   final Future<void> Function(TripLedger trip) onReplace;
   final String Function(double v) money;
+  /// 司机端：会计已对账且交账仍开着时只读。
+  final bool readOnly;
   /// 全书圈次，用于高速费出入口名称联想。
   final List<TripLedger> allRounds;
 
@@ -189,7 +192,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
 司机应发：${widget.money(sum.driverWagePayable)}
 出车费差额：${_reconcileText(sum.travelCashReconcile)}
 交账净额：${_reconcileText(sum.cashNetSettlement)}
-${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum.etcTollReconcileFee)}\n' : ''}状态：${_trip.isReconciled ? '已交账' : '未交账'} / ${_trip.isSalarySettled ? '已发工资' : '未发工资'}
+${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum.etcTollReconcileFee)}\n' : ''}状态：${_trip.isReconciled ? '已交账' : '未交账'}${_trip.isAudited ? ' / 已对账' : ''} / ${_trip.isSalarySettled ? '已发工资' : '未发工资'}
 '''.trim();
     await Share.share(text, subject: '交账摘要 · ${_trip.title}');
   }
@@ -198,8 +201,8 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
     required String title,
     required String subtitle,
     required List<String> attachments,
-    required VoidCallback onTap,
-    required VoidCallback onDelete,
+    required VoidCallback? onTap,
+    required VoidCallback? onDelete,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -207,10 +210,12 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
         ListTile(
           title: Text(title),
           subtitle: Text(subtitle),
-          trailing: IconButton(
-            icon: const Icon(Icons.delete_outline),
-            onPressed: onDelete,
-          ),
+          trailing: onDelete == null
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: onDelete,
+                ),
           onTap: onTap,
         ),
         if (attachments.isNotEmpty)
@@ -351,17 +356,19 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
             icon: const Icon(Icons.share_outlined),
             onPressed: _shareReconcileSummary,
           ),
-          IconButton(icon: const Icon(Icons.add), onPressed: _showAddSheet),
+          if (!widget.readOnly)
+            IconButton(icon: const Icon(Icons.add), onPressed: _showAddSheet),
           PopupMenuButton<String>(
             onSelected: (v) {
-              if (v == 'meta') _editMeta();
+              if (v == 'meta' && !widget.readOnly) _editMeta();
               if (v == 'export') _export();
               if (v == 'share') _shareReconcileSummary();
             },
-            itemBuilder: (context) => const [
-              PopupMenuItem(value: 'meta', child: Text('编辑圈次')),
-              PopupMenuItem(value: 'share', child: Text('分享交账摘要')),
-              PopupMenuItem(value: 'export', child: Text('导出 Excel')),
+            itemBuilder: (context) => [
+              if (!widget.readOnly)
+                const PopupMenuItem(value: 'meta', child: Text('编辑圈次')),
+              const PopupMenuItem(value: 'share', child: Text('分享交账摘要')),
+              const PopupMenuItem(value: 'export', child: Text('导出 Excel')),
             ],
           ),
         ],
@@ -369,6 +376,16 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
       body: ListView(
         padding: const EdgeInsets.symmetric(vertical: 8),
         children: [
+          if (widget.readOnly)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Text('已对账，不能修改或删除。管理员关闭交账后才能再改。'),
+            ),
+          if (_trip.isAudited && !widget.readOnly)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Text('已对账。关闭交账后，司机才能再改这一圈。'),
+            ),
           _sectionTitle('本圈结算'),
           Card(
             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -386,19 +403,31 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
             title: const Text('是否已交账'),
             subtitle: Text(_trip.isReconciled ? '已交账' : '未交账'),
             value: _trip.isReconciled,
-            onChanged: (v) async {
-              setState(() => _trip.isReconciled = v);
-              await _commit();
-            },
+            onChanged: widget.readOnly
+                ? null
+                : (v) async {
+                    setState(() {
+                      _trip.isReconciled = v;
+                      if (!v) _trip.isAudited = false;
+                    });
+                    await _commit();
+                  },
           ),
+          if (_trip.isAudited)
+            const ListTile(
+              title: Text('对账状态'),
+              subtitle: Text('已对账'),
+            ),
           SwitchListTile(
             title: const Text('是否已工资结算'),
             subtitle: Text(_trip.isSalarySettled ? '已结算' : '未结算'),
             value: _trip.isSalarySettled,
-            onChanged: (v) async {
-              setState(() => _trip.isSalarySettled = v);
-              await _commit();
-            },
+            onChanged: widget.readOnly
+                ? null
+                : (v) async {
+                    setState(() => _trip.isSalarySettled = v);
+                    await _commit();
+                  },
           ),
           _sectionTitle('路线明细（含运费、信息费）'),
           if (_trip.routeLegs.isEmpty)
@@ -414,8 +443,8 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
                 subtitle:
                     '$freightLabel  信息费 ${widget.money(leg.infoFee)} · ${leg.infoFeePaymentSource.label}',
                 attachments: leg.attachments,
-                onTap: () => _openRouteEditor(i),
-                onDelete: () => _deleteRoute(i),
+                onTap: widget.readOnly ? null : () => _openRouteEditor(i),
+                onDelete: widget.readOnly ? null : () => _deleteRoute(i),
               );
             }),
           _sectionTitle('油费'),
@@ -430,8 +459,8 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
                 title: item.title,
                 subtitle: _fuelSubtitle(item),
                 attachments: item.attachments,
-                onTap: () => _openExpense(ExpenseCategory.fuel, ii),
-                onDelete: () => _deleteExpenseGlobal(gi),
+                onTap: widget.readOnly ? null : () => _openExpense(ExpenseCategory.fuel, ii),
+                onDelete: widget.readOnly ? null : () => _deleteExpenseGlobal(gi),
               );
             }),
           _sectionTitle('高速费'),
@@ -446,8 +475,8 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
                 title: item.title,
                 subtitle: _tollSubtitle(item),
                 attachments: item.attachments,
-                onTap: () => _openExpense(ExpenseCategory.toll, ii),
-                onDelete: () => _deleteExpenseGlobal(gi),
+                onTap: widget.readOnly ? null : () => _openExpense(ExpenseCategory.toll, ii),
+                onDelete: widget.readOnly ? null : () => _deleteExpenseGlobal(gi),
               );
             }),
           _sectionTitle('其他费用'),
@@ -464,8 +493,8 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
                 subtitle:
                     '${widget.money(item.amount)} · ${item.paymentSource.label}$reimb',
                 attachments: item.attachments,
-                onTap: () => _openExpense(ExpenseCategory.other, ii),
-                onDelete: () => _deleteExpenseGlobal(gi),
+                onTap: widget.readOnly ? null : () => _openExpense(ExpenseCategory.other, ii),
+                onDelete: widget.readOnly ? null : () => _deleteExpenseGlobal(gi),
               );
             }),
           _sectionTitle('现金支取'),
@@ -478,8 +507,8 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
                 title: a.title,
                 subtitle: widget.money(a.amount),
                 attachments: a.attachments,
-                onTap: () => _openAdvance(i),
-                onDelete: () => _deleteAdvance(i),
+                onTap: widget.readOnly ? null : () => _openAdvance(i),
+                onDelete: widget.readOnly ? null : () => _deleteAdvance(i),
               );
             }),
         ],
