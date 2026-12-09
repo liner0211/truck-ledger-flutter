@@ -1,0 +1,7 @@
+# Shell / CI 脚本必须在仓库与检出中保持 LF，否则 macOS/Linux runner 会报 bash\r
+*.sh text eol=lf
+*.bash text eol=lf
+one_click_ship.sh text eol=lf
+one_click_server_deploy.sh text eol=lf
+package_ipa.sh text eol=lf
+package_deb.sh text eol=lf
