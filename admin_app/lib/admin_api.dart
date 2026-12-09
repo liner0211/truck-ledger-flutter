@@ -141,6 +141,25 @@ class AdminApi {
     return (items: list, count: count);
   }
 
+  Future<({List<Map<String, dynamic>> items, int count})> editRequests() async {
+    final m = await _json('GET', '/api/admin/edit-requests');
+    final list = (m['items'] as List? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final count = (m['count'] as num?)?.toInt() ?? list.length;
+    return (items: list, count: count);
+  }
+
+  Future<Map<String, dynamic>> decideEditRequest({
+    required int userId,
+    required String tripId,
+    required bool approve,
+  }) {
+    final enc = Uri.encodeComponent(tripId);
+    final action = approve ? 'approve' : 'reject';
+    return _json('POST', '/api/admin/users/$userId/trips/$enc/edit-request/$action');
+  }
+
   Future<List<Map<String, dynamic>>> users() async {
     final m = await _json('GET', '/api/admin/users');
     final list = m['users'] as List? ?? [];

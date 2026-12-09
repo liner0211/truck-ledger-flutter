@@ -292,6 +292,9 @@ class TripLedger {
     required this.isReconciled,
     required this.isSalarySettled,
     this.isAudited = false,
+    this.editRequestPending = false,
+    this.editRequestReason = '',
+    this.editRequestAt = 0,
     required this.routeLegs,
     required this.expenses,
     required this.cashAdvances,
@@ -306,6 +309,11 @@ class TripLedger {
   bool isSalarySettled;
   /// 会计审阅完成。与仍处于交账同时成立时，司机不能改、不能删。
   bool isAudited;
+  /// 司机已对账后发起的修改申请（待管理端处理）。
+  bool editRequestPending;
+  String editRequestReason;
+  /// 申请时间（毫秒时间戳）；0 表示无。
+  int editRequestAt;
 
   bool get driverLocked => isAudited && isReconciled;
   List<RouteLeg> routeLegs;
@@ -321,6 +329,9 @@ class TripLedger {
         isReconciled: isReconciled,
         isSalarySettled: isSalarySettled,
         isAudited: isAudited,
+        editRequestPending: editRequestPending,
+        editRequestReason: editRequestReason,
+        editRequestAt: editRequestAt,
         routeLegs: routeLegs.map((e) => e.copy()).toList(),
         expenses: expenses.map((e) => e.copy()).toList(),
         cashAdvances: cashAdvances.map((e) => e.copy()).toList(),
@@ -348,6 +359,9 @@ class TripLedger {
         'isReconciled': isReconciled,
         'isSalarySettled': isSalarySettled,
         'isAudited': isAudited,
+        'editRequestPending': editRequestPending,
+        'editRequestReason': editRequestReason,
+        'editRequestAt': editRequestAt,
         'routeLegs': routeLegs.map((e) => e.toJson()).toList(),
         'expenses': expenses.map((e) => e.toJson()).toList(),
         'cashAdvances': cashAdvances.map((e) => e.toJson()).toList(),
@@ -362,6 +376,9 @@ class TripLedger {
         isReconciled: j['isReconciled'] as bool? ?? false,
         isSalarySettled: j['isSalarySettled'] as bool? ?? false,
         isAudited: j['isAudited'] as bool? ?? false,
+        editRequestPending: j['editRequestPending'] as bool? ?? false,
+        editRequestReason: j['editRequestReason'] as String? ?? '',
+        editRequestAt: (j['editRequestAt'] as num?)?.toInt() ?? 0,
         routeLegs: (j['routeLegs'] as List?)
                 ?.map((e) => RouteLeg.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList() ??

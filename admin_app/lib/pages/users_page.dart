@@ -142,6 +142,7 @@ class _UsersPageState extends State<UsersPage> {
                               '${AdminLabels.status(u['status'])} · ${AdminLabels.plan(u['plan'])}'
                               ' · 圈次 ${u['round_count']}'
                               '${((u['pending_audit_count'] as num?)?.toInt() ?? 0) > 0 ? ' · 待对账 ${u['pending_audit_count']}' : ''}'
+                              '${((u['edit_request_count'] as num?)?.toInt() ?? 0) > 0 ? ' · 改账申请 ${u['edit_request_count']}' : ''}'
                               ' · rev ${u['revision']}',
                             ),
                             onTap: () => _openLedger(u),

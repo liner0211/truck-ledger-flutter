@@ -65,6 +65,43 @@ class SyncService {
     return RemoteLedger(book: book, updatedAt: updatedAt, revision: revision);
   }
 
+  Future<({int updatedAt, int revision})> requestEdit({
+    required String tripId,
+    required String reason,
+  }) async {
+    final res = await apiHttpClient
+        .post(
+          Uri.parse(_url('/api/ledger/edit-request')),
+          headers: {
+            ..._authHeaders(),
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'trip_id': tripId,
+            'reason': reason,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401) {
+      throw ApiException('登录已失效，请重新登录', statusCode: 401);
+    }
+    Map<String, dynamic>? data;
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) data = decoded.cast<String, dynamic>();
+    } catch (_) {}
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw ApiException(
+        data?['detail']?.toString() ?? '提交申请失败（${res.statusCode}）',
+        statusCode: res.statusCode,
+      );
+    }
+    return (
+      updatedAt: (data?['updated_at'] as num?)?.toInt() ?? 0,
+      revision: (data?['revision'] as num?)?.toInt() ?? 0,
+    );
+  }
+
   Future<RemoteLedger> pull() async {
     final res = await apiHttpClient
         .get(

@@ -356,6 +356,34 @@ class _MonthlySummaryScreenState extends State<MonthlySummaryScreen> {
                           allRounds: ctrl.book.rounds,
                           readOnly: round.driverLocked,
                           onReplace: (updated) => ctrl.replaceTrip(updated),
+                          onRequestEdit: round.driverLocked
+                              ? (trip) async {
+                                  final reasonCtrl = TextEditingController();
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (c) => AlertDialog(
+                                      title: const Text('申请修改'),
+                                      content: TextField(
+                                        controller: reasonCtrl,
+                                        maxLines: 3,
+                                        decoration: const InputDecoration(labelText: '申请原因'),
+                                      ),
+                                      actions: [
+                                        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+                                        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('提交')),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok != true || !context.mounted) return false;
+                                  final reason = reasonCtrl.text.trim();
+                                  if (reason.isEmpty) return false;
+                                  final msg = await ctrl.requestEdit(trip.id, reason);
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                                  }
+                                  return msg.contains('已提交');
+                                }
+                              : null,
                         ),
                       ),
                     );

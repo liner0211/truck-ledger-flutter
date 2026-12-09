@@ -228,6 +228,7 @@ final class AdminService
         foreach ($stmt as $row) {
             $roundCount = 0;
             $pendingAudit = 0;
+            $editRequestCount = 0;
             if (!empty($row['data_json'])) {
                 $data = json_decode($row['data_json'], true);
                 if (is_array($data) && isset($data['rounds']) && is_array($data['rounds'])) {
@@ -238,6 +239,9 @@ final class AdminService
                         }
                         if (!empty($r['isReconciled']) && empty($r['isAudited'])) {
                             $pendingAudit++;
+                        }
+                        if (!empty($r['editRequestPending'])) {
+                            $editRequestCount++;
                         }
                     }
                 }
@@ -261,6 +265,7 @@ final class AdminService
                 'created_at' => self::fmtMs((int)$row['created_at']),
                 'round_count' => $roundCount,
                 'pending_audit_count' => $pendingAudit,
+                'edit_request_count' => $editRequestCount,
                 'attachment_count' => $attCount,
                 'revision' => (int)($row['revision'] ?? 0),
                 'updated_at' => self::fmtMs((int)($row['updated_at'] ?? 0)),
@@ -305,9 +310,58 @@ final class AdminService
                     'end_place' => (string)($r['endPlace'] ?? ''),
                     'ledger_updated_at' => self::fmtMs((int)($row['updated_at'] ?? 0)),
                     'revision' => (int)($row['revision'] ?? 0),
+                    'kind' => 'pending_audit',
                 ];
             }
         }
+        return $out;
+    }
+
+    /**
+     * 司机发起的「已对账后修改申请」。
+     * @return list<array<string,mixed>>
+     */
+    public static function listEditRequests(PDO $pdo): array
+    {
+        $out = [];
+        $stmt = $pdo->query(
+            'SELECT u.id, u.username, u.license_plate, l.data_json, l.updated_at, l.revision
+             FROM users u
+             INNER JOIN ledgers l ON l.user_id = u.id
+             WHERE u.is_enabled = 1
+             ORDER BY l.updated_at DESC'
+        );
+        foreach ($stmt as $row) {
+            if (empty($row['data_json'])) {
+                continue;
+            }
+            $data = json_decode($row['data_json'], true);
+            $rounds = is_array($data) && isset($data['rounds']) && is_array($data['rounds'])
+                ? $data['rounds']
+                : [];
+            foreach ($rounds as $r) {
+                if (!is_array($r) || empty($r['editRequestPending'])) {
+                    continue;
+                }
+                $out[] = [
+                    'user_id' => (int)$row['id'],
+                    'username' => (string)$row['username'],
+                    'license_plate' => (string)($row['license_plate'] ?? ''),
+                    'trip_id' => (string)($r['id'] ?? ''),
+                    'trip_title' => (string)($r['title'] ?? ''),
+                    'start_place' => (string)($r['startPlace'] ?? ''),
+                    'end_place' => (string)($r['endPlace'] ?? ''),
+                    'reason' => (string)($r['editRequestReason'] ?? ''),
+                    'requested_at' => self::fmtMs((int)($r['editRequestAt'] ?? 0)),
+                    'ledger_updated_at' => self::fmtMs((int)($row['updated_at'] ?? 0)),
+                    'revision' => (int)($row['revision'] ?? 0),
+                    'kind' => 'edit_request',
+                ];
+            }
+        }
+        usort($out, static function ($a, $b) {
+            return strcmp((string)($b['requested_at'] ?? ''), (string)($a['requested_at'] ?? ''));
+        });
         return $out;
     }
 

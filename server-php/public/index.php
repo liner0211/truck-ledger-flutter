@@ -251,6 +251,34 @@ if (strpos($uri, '/api/') === 0) {
         JsonResponse::send(LedgerService::put($pdo, (int)$user['id'], $body, null, $force, true));
     }
 
+    if ($uri === '/api/ledger/edit-request' && $method === 'POST') {
+        $user = AuthService::requireUser($pdo, $cfg);
+        EntitlementService::assertWriteAllowed($pdo, $user);
+        $body = readJsonBody();
+        $result = LedgerService::requestEdit(
+            $pdo,
+            (int)$user['id'],
+            (string)($body['trip_id'] ?? ''),
+            (string)($body['reason'] ?? '')
+        );
+        RealtimeHub::ledgerUpdated($cfg, (int)$user['id'], 'edit_request', [
+            'revision' => (int)($result['revision'] ?? 0),
+            'trip_id' => (string)($result['trip_id'] ?? ''),
+            'trip_title' => (string)($result['trip_title'] ?? ''),
+            'reason' => (string)($result['reason'] ?? ''),
+        ]);
+        RealtimeHub::publish($cfg, [['role' => 'admin']], [
+            'type' => 'edit_request',
+            'event' => 'created',
+            'user_id' => (int)$user['id'],
+            'username' => (string)($user['username'] ?? ''),
+            'trip_id' => (string)($result['trip_id'] ?? ''),
+            'trip_title' => (string)($result['trip_title'] ?? ''),
+            'reason' => (string)($result['reason'] ?? ''),
+        ]);
+        JsonResponse::send($result);
+    }
+
     if ($uri === '/api/attachments' && $method === 'GET') {
         $user = AuthService::requireUser($pdo, $cfg);
         JsonResponse::send(AttachmentService::list($cfg, (int)$user['id']));
@@ -732,6 +760,61 @@ if (strpos($uri, '/api/') === 0) {
                 'items' => $items,
                 'count' => count($items),
             ]);
+        }
+
+        if ($uri === '/api/admin/edit-requests' && $method === 'GET') {
+            AdminAuthService::requirePermission($admin, 'ledger.read');
+            $items = AdminService::listEditRequests($pdo);
+            JsonResponse::send([
+                'items' => $items,
+                'count' => count($items),
+            ]);
+        }
+
+        if (preg_match('#^/api/admin/users/(\d+)/trips/([^/]+)/edit-request/(approve|reject)$#', $uri, $m)
+            && $method === 'POST'
+        ) {
+            AdminAuthService::requirePermission($admin, 'ledger.write');
+            $userId = (int)$m[1];
+            $tripId = urldecode($m[2]);
+            $approve = $m[3] === 'approve';
+            if (AdminService::getUser($pdo, $userId) === null) {
+                JsonResponse::error('用户不存在', 404);
+            }
+            $result = LedgerService::decideEditRequest($pdo, $userId, $tripId, $approve, $admin);
+            AdminService::notifyLedgerNote($pdo, $cfg, $userId, $result);
+            $title = $approve ? '修改申请已通过' : '修改申请已拒绝';
+            $body = $approve
+                ? ('「' . (string)($result['trip_title'] ?? '') . '」已解除对账锁定，请尽快修改后重新等待审阅。')
+                : ('「' . (string)($result['trip_title'] ?? '') . '」的修改申请未通过，仍保持已对账不可改。');
+            try {
+                $msgId = MessageService::create(
+                    $pdo,
+                    $userId,
+                    $title,
+                    $body,
+                    'ops.edit_request',
+                    null,
+                    [
+                        'trip_id' => (string)($result['trip_id'] ?? ''),
+                        'trip_title' => (string)($result['trip_title'] ?? ''),
+                        'approved' => $approve,
+                    ],
+                    $adminId
+                );
+                PushService::sendToUser($pdo, $cfg, $userId, $title, $body);
+                RealtimeHub::inboxUpdated($cfg, $userId, 'created', [
+                    'message_id' => $msgId,
+                    'title' => $title,
+                    'preview' => mb_substr($body, 0, 80),
+                ]);
+            } catch (Throwable $e) {
+                // 账本状态已改，通知失败不回滚
+            }
+            AppControlService::audit($pdo, $adminId, $approve ? 'EDIT_REQUEST_APPROVE' : 'EDIT_REQUEST_REJECT', 'user', (string)$userId, [
+                'trip_id' => $tripId,
+            ]);
+            JsonResponse::send($result);
         }
 
         if (preg_match('#^/api/admin/users/(\d+)/extend$#', $uri, $m) && $method === 'POST') {
@@ -1285,6 +1368,53 @@ if (strpos($uri, '/admin/api/') === 0) {
     if (preg_match('#^/admin/api/users/(\d+)/devices$#', $uri, $m) && $method === 'GET') {
         AdminAuthService::requirePermission($sessionAdmin, 'users.read');
         JsonResponse::send(['devices' => AppControlService::listDevices($pdo, (int)$m[1])]);
+    }
+
+    if (preg_match('#^/admin/api/users/(\d+)/trips/([^/]+)/edit-request/(approve|reject)$#', $uri, $m)
+        && $method === 'POST'
+    ) {
+        AdminAuthService::requirePermission($sessionAdmin, 'ledger.write');
+        $userId = (int)$m[1];
+        $tripId = urldecode($m[2]);
+        $approve = $m[3] === 'approve';
+        $adminId = (int)($sessionAdmin['id'] ?? 0);
+        if (AdminService::getUser($pdo, $userId) === null) {
+            JsonResponse::error('用户不存在', 404);
+        }
+        $result = LedgerService::decideEditRequest($pdo, $userId, $tripId, $approve, $sessionAdmin);
+        AdminService::notifyLedgerNote($pdo, $cfg, $userId, $result);
+        $title = $approve ? '修改申请已通过' : '修改申请已拒绝';
+        $body = $approve
+            ? ('「' . (string)($result['trip_title'] ?? '') . '」已解除对账锁定，请尽快修改后重新等待审阅。')
+            : ('「' . (string)($result['trip_title'] ?? '') . '」的修改申请未通过，仍保持已对账不可改。');
+        try {
+            $msgId = MessageService::create(
+                $pdo,
+                $userId,
+                $title,
+                $body,
+                'ops.edit_request',
+                null,
+                [
+                    'trip_id' => (string)($result['trip_id'] ?? ''),
+                    'trip_title' => (string)($result['trip_title'] ?? ''),
+                    'approved' => $approve,
+                ],
+                $adminId
+            );
+            PushService::sendToUser($pdo, $cfg, $userId, $title, $body);
+            RealtimeHub::inboxUpdated($cfg, $userId, 'created', [
+                'message_id' => $msgId,
+                'title' => $title,
+                'preview' => mb_substr($body, 0, 80),
+            ]);
+        } catch (Throwable $e) {
+            // 账本状态已改，通知失败不回滚
+        }
+        AppControlService::audit($pdo, $adminId, $approve ? 'EDIT_REQUEST_APPROVE' : 'EDIT_REQUEST_REJECT', 'user', (string)$userId, [
+            'trip_id' => $tripId,
+        ]);
+        JsonResponse::send($result);
     }
 
     JsonResponse::error('Not Found', 404);

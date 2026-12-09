@@ -291,9 +291,51 @@ class _HomeScreenState extends State<HomeScreen> {
           allRounds: ctrl.book.rounds,
           readOnly: round.driverLocked,
           onReplace: (updated) => ctrl.replaceTrip(updated),
+          onRequestEdit: round.driverLocked
+              ? (trip) => _requestEdit(context, ctrl, trip)
+              : null,
         ),
       ),
     );
+  }
+
+  Future<bool> _requestEdit(
+    BuildContext context,
+    LedgerController ctrl,
+    TripLedger trip,
+  ) async {
+    final reasonCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('申请修改'),
+        content: TextField(
+          controller: reasonCtrl,
+          maxLines: 4,
+          decoration: const InputDecoration(
+            labelText: '申请原因',
+            hintText: '说明需要改哪些内容',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('提交')),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return false;
+    final reason = reasonCtrl.text.trim();
+    if (reason.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请填写申请原因')),
+      );
+      return false;
+    }
+    final msg = await ctrl.requestEdit(trip.id, reason);
+    if (!context.mounted) return false;
+    final success = msg.contains('已提交');
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    return success;
   }
 }
 
@@ -352,6 +394,8 @@ class _TripCard extends StatelessWidget {
                       ),
                       if (round.isAudited)
                         const _StatusPill(text: '已对账', ok: true),
+                      if (round.editRequestPending)
+                        const _StatusPill(text: '改账申请中', ok: false),
                     ],
                   ),
                 ],

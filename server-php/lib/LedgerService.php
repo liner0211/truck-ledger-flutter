@@ -151,4 +151,98 @@ final class LedgerService
         }
         return $result;
     }
+
+    /**
+     * 司机对「已对账」圈次发起修改申请。
+     * @return array{updated_at:int,revision:int,rounds:list,trip_id:string,trip_title:string,reason:string}
+     */
+    public static function requestEdit(PDO $pdo, int $userId, string $tripId, string $reason): array
+    {
+        $tripId = trim($tripId);
+        $reason = trim($reason);
+        if ($tripId === '' || $reason === '') {
+            JsonResponse::error('请选择圈次并填写申请原因', 400);
+        }
+        $current = self::get($pdo, $userId);
+        $found = false;
+        $title = '';
+        foreach ($current['rounds'] as &$r) {
+            if (!is_array($r) || (string)($r['id'] ?? '') !== $tripId) {
+                continue;
+            }
+            $found = true;
+            $title = (string)($r['title'] ?? '');
+            if (empty($r['isReconciled']) || empty($r['isAudited'])) {
+                JsonResponse::error('该圈次未处于已对账锁定状态，可直接修改', 400);
+            }
+            if (!empty($r['editRequestPending'])) {
+                JsonResponse::error('已提交过修改申请，请等待管理员处理', 409);
+            }
+            $r['editRequestPending'] = true;
+            $r['editRequestReason'] = $reason;
+            $r['editRequestAt'] = (int)(microtime(true) * 1000);
+            break;
+        }
+        unset($r);
+        if (!$found) {
+            JsonResponse::error('圈次不存在', 404);
+        }
+        $saved = self::put($pdo, $userId, ['rounds' => $current['rounds'], 'force' => true], null, true, true, 'super', null);
+        return array_merge($saved, [
+            'trip_id' => $tripId,
+            'trip_title' => $title,
+            'reason' => $reason,
+        ]);
+    }
+
+    /**
+     * 管理端处理修改申请。approve=true 时取消已对账，司机可改；拒绝则仅清除申请。
+     * @return array{updated_at:int,revision:int,rounds:list,trip_id:string,approved:bool}
+     */
+    public static function decideEditRequest(
+        PDO $pdo,
+        int $userId,
+        string $tripId,
+        bool $approve,
+        ?array $admin = null
+    ): array {
+        $tripId = trim($tripId);
+        if ($tripId === '') {
+            JsonResponse::error('缺少圈次', 400);
+        }
+        $current = self::get($pdo, $userId);
+        $found = false;
+        $title = '';
+        foreach ($current['rounds'] as &$r) {
+            if (!is_array($r) || (string)($r['id'] ?? '') !== $tripId) {
+                continue;
+            }
+            $found = true;
+            $title = (string)($r['title'] ?? '');
+            if (empty($r['editRequestPending'])) {
+                JsonResponse::error('该圈次没有待处理的修改申请', 400);
+            }
+            $r['editRequestPending'] = false;
+            $r['editRequestReason'] = '';
+            $r['editRequestAt'] = 0;
+            if ($approve) {
+                // 同意后取消已对账，保留交账；司机可改，改完需会计再审
+                $r['isAudited'] = false;
+            }
+            break;
+        }
+        unset($r);
+        if (!$found) {
+            JsonResponse::error('圈次不存在', 404);
+        }
+        $role = (string)($admin['role'] ?? 'super');
+        $writer = $role === 'operator' ? 'operator' : 'super';
+        // 仅改状态：用 super 写入避免会计被要求再发说明
+        $saved = self::put($pdo, $userId, ['rounds' => $current['rounds'], 'force' => true], null, true, true, 'super', $admin);
+        return array_merge($saved, [
+            'trip_id' => $tripId,
+            'trip_title' => $title,
+            'approved' => $approve,
+        ]);
+    }
 }

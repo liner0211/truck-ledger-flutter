@@ -317,6 +317,16 @@ final class LedgerGuard
         $base['isReconciled'] = $reconciled;
         $base['isAudited'] = $audited;
         $base['isSalarySettled'] = self::flag($incoming, 'isSalarySettled');
+        // 标记/取消已对账时清掉修改申请；内容修改则沿用服务端申请字段（由专用 API 改）
+        if ($audited !== self::flag($server, 'isAudited') || !$reconciled) {
+            $base['editRequestPending'] = false;
+            $base['editRequestReason'] = '';
+            $base['editRequestAt'] = 0;
+        } else {
+            $base['editRequestPending'] = self::flag($server, 'editRequestPending');
+            $base['editRequestReason'] = (string)($server['editRequestReason'] ?? '');
+            $base['editRequestAt'] = (int)($server['editRequestAt'] ?? 0);
+        }
         return $base;
     }
 
@@ -392,7 +402,14 @@ final class LedgerGuard
     /** @param array<string,mixed> $round */
     private static function canon(array $round): string
     {
-        unset($round['isReconciled'], $round['isAudited'], $round['isSalarySettled']);
+        unset(
+            $round['isReconciled'],
+            $round['isAudited'],
+            $round['isSalarySettled'],
+            $round['editRequestPending'],
+            $round['editRequestReason'],
+            $round['editRequestAt']
+        );
         $json = json_encode(self::norm($round), JSON_UNESCAPED_UNICODE);
         return $json === false ? '' : $json;
     }

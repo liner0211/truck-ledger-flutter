@@ -398,6 +398,38 @@ class LedgerController extends ChangeNotifier {
     return clone;
   }
 
+  Future<String> requestEdit(String tripId, String reason) async {
+    final sync = _auth?.syncService;
+    if (sync == null) return '请先登录';
+    final err = await _guardWrite();
+    if (err != null) return err;
+    final idx = _book.rounds.indexWhere((r) => r.id == tripId);
+    if (idx < 0) return '圈次不存在';
+    final trip = _book.rounds[idx];
+    if (!trip.driverLocked) return '该圈次未锁定，可直接修改';
+    if (trip.editRequestPending) return '已提交过修改申请，请等待处理';
+    try {
+      final result = await sync.requestEdit(tripId: tripId, reason: reason);
+      _book.rounds[idx].editRequestPending = true;
+      _book.rounds[idx].editRequestReason = reason;
+      _book.rounds[idx].editRequestAt = DateTime.now().millisecondsSinceEpoch;
+      await _store.save(_book);
+      await _auth?.setLocalRevision(result.revision);
+      if (result.updatedAt > 0) {
+        await _auth?.setRemoteUpdatedAt(result.updatedAt);
+        await _auth?.setLocalUpdatedAt(result.updatedAt);
+      }
+      _syncStatus = SyncStatus.synced;
+      notifyListeners();
+      return '修改申请已提交';
+    } on ApiException catch (e) {
+      if (e.statusCode == 401) await _auth?.logout();
+      return e.message;
+    } catch (e) {
+      return '提交失败：$e';
+    }
+  }
+
   Future<void> replaceTrip(TripLedger updated) async {
     final err = await _guardWrite();
     if (err != null) return;

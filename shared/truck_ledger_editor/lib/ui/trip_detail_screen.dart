@@ -20,6 +20,7 @@ class TripDetailScreen extends StatefulWidget {
     required this.money,
     this.allRounds = const [],
     this.readOnly = false,
+    this.onRequestEdit,
   });
 
   final TripLedger initial;
@@ -27,6 +28,8 @@ class TripDetailScreen extends StatefulWidget {
   final String Function(double v) money;
   /// 司机端：会计已对账且交账仍开着时只读。
   final bool readOnly;
+  /// 只读时发起修改申请（返回 true 表示已提交）。
+  final Future<bool> Function(TripLedger trip)? onRequestEdit;
   /// 全书圈次，用于高速费出入口名称联想。
   final List<TripLedger> allRounds;
 
@@ -376,15 +379,48 @@ ${sum.etcTollReconcileFee > 0.000001 ? 'ETC手续费(0.35%)：${widget.money(sum
       body: ListView(
         padding: const EdgeInsets.symmetric(vertical: 8),
         children: [
-          if (widget.readOnly)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text('已对账，不能修改或删除。管理员关闭交账后才能再改。'),
+          if (widget.readOnly) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Text(
+                _trip.editRequestPending
+                    ? '已对账锁定中，修改申请已提交，请等待管理员处理。'
+                    : '已对账，不能直接修改或删除。可申请修改，管理员同意后才能再改。',
+              ),
             ),
+            if (widget.onRequestEdit != null && !_trip.editRequestPending)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: FilledButton.tonalIcon(
+                  onPressed: () async {
+                    final ok = await widget.onRequestEdit!(_trip);
+                    if (ok && mounted) {
+                      setState(() {
+                        _trip.editRequestPending = true;
+                      });
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('修改申请已提交')),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.edit_note),
+                  label: const Text('申请修改'),
+                ),
+              ),
+            if (_trip.editRequestPending)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.hourglass_top),
+                  title: Text('修改申请审核中'),
+                ),
+              ),
+          ],
           if (_trip.isAudited && !widget.readOnly)
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text('已对账。关闭交账后，司机才能再改这一圈。'),
+              child: Text('已对账。可点「取消已对账」允许司机申请/修改，或关闭交账退回。'),
             ),
           _sectionTitle('本圈结算'),
           Card(

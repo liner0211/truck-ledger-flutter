@@ -12,9 +12,11 @@ import 'ledger_excel.dart';
 import 'admin_session.dart';
 
 class UserLedgerPage extends StatefulWidget {
-  const UserLedgerPage({super.key, required this.user});
+  const UserLedgerPage({super.key, required this.user, this.focusTripId});
 
   final Map<String, dynamic> user;
+  /// 打开后自动进入该圈次详情（待对账工单直达）。
+  final String? focusTripId;
 
   @override
   State<UserLedgerPage> createState() => _UserLedgerPageState();
@@ -28,6 +30,7 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
   bool _saving = false;
   double? _progress;
   String _progressMessage = '';
+  bool _didFocusTrip = false;
   int get _userId => (widget.user['id'] as num).toInt();
   String get _username => '${widget.user['username'] ?? ''}';
   bool get _canWrite =>
@@ -81,6 +84,22 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
         _progress = null;
         _progressMessage = '';
       });
+      final focusId = widget.focusTripId?.trim() ?? '';
+      if (!_didFocusTrip && focusId.isNotEmpty) {
+        _didFocusTrip = true;
+        TripLedger? focus;
+        for (final r in book.rounds) {
+          if (r.id == focusId) {
+            focus = r;
+            break;
+          }
+        }
+        if (focus != null && mounted) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _openDetail(focus!);
+          });
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -351,8 +370,39 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
   Future<void> _setAudited(TripLedger round, bool audited) async {
     final next = round.copy();
     next.isAudited = audited;
-    if (audited) next.isReconciled = true;
+    if (audited) {
+      next.isReconciled = true;
+      next.editRequestPending = false;
+      next.editRequestReason = '';
+      next.editRequestAt = 0;
+    } else {
+      next.editRequestPending = false;
+      next.editRequestReason = '';
+      next.editRequestAt = 0;
+    }
     await _replaceTrip(next);
+  }
+
+  Future<void> _decideEditRequest(TripLedger round, bool approve) async {
+    if (!_canWrite) return;
+    setState(() => _saving = true);
+    try {
+      await context.read<AdminSession>().api.decideEditRequest(
+            userId: _userId,
+            tripId: round.id,
+            approve: approve,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(approve ? '已同意修改申请' : '已拒绝修改申请')),
+      );
+      await _load();
+      if (mounted) setState(() => _saving = false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
   }
 
   Future<void> _closeReconcile(TripLedger round) async {
@@ -602,6 +652,11 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                                                   label: Text('已对账'),
                                                   visualDensity: VisualDensity.compact,
                                                 ),
+                                              if (round.editRequestPending)
+                                                const Chip(
+                                                  label: Text('改账申请'),
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
                                               Chip(
                                                 label: Text(round.isSalarySettled ? '工资已结' : '工资未结'),
                                                 visualDensity: VisualDensity.compact,
@@ -611,6 +666,21 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
                                                   label: const Text('标记已对账'),
                                                   onPressed: () => _setAudited(round, true),
                                                 ),
+                                              if (_canWrite && round.isReconciled && round.isAudited)
+                                                ActionChip(
+                                                  label: const Text('取消已对账'),
+                                                  onPressed: () => _setAudited(round, false),
+                                                ),
+                                              if (_canWrite && round.editRequestPending) ...[
+                                                ActionChip(
+                                                  label: const Text('同意修改'),
+                                                  onPressed: () => _decideEditRequest(round, true),
+                                                ),
+                                                ActionChip(
+                                                  label: const Text('拒绝修改'),
+                                                  onPressed: () => _decideEditRequest(round, false),
+                                                ),
+                                              ],
                                               if (_canWrite && round.isReconciled)
                                                 ActionChip(
                                                   label: const Text('关闭交账'),

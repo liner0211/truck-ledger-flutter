@@ -338,6 +338,21 @@ ${wageLine}`;
       });
     }
 
+    async requestEdit(tripId, reason) {
+      return this.request('/api/ledger/edit-request', {
+        method: 'POST',
+        body: JSON.stringify({ trip_id: tripId, reason }),
+      });
+    }
+
+    async decideEditRequest(tripId, approve) {
+      const action = approve ? 'approve' : 'reject';
+      return this.request(
+        `/admin/api/users/${cfg.userId}/trips/${encodeURIComponent(tripId)}/edit-request/${action}`,
+        { method: 'POST', body: '{}' }
+      );
+    }
+
     async listRemoteAttachments() {
       if (isAdmin) {
         const ledger = await this.getLedger();
@@ -790,6 +805,7 @@ ${wageLine}`;
             const reconcileLabel = r.isReconciled ? '已交账' : '未交账';
             const salaryLabel = r.isSalarySettled ? '已工资结算' : '未工资结算';
             const auditedChip = r.isAudited ? '<span class="chip ok">已对账</span>' : '';
+            const editReqChip = r.editRequestPending ? '<span class="chip">改账申请中</span>' : '';
             const hideDel = (!isAdmin && tripLocked(r));
             return `<div class="round-card-wrap">
               <button type="button" class="round-card" data-id="${esc(r.id)}">
@@ -805,6 +821,7 @@ ${wageLine}`;
                 <div class="chip-row">
                   <span class="chip ${r.isReconciled ? 'ok' : ''}">${reconcileLabel}</span>
                   ${auditedChip}
+                  ${editReqChip}
                   <span class="chip ${r.isSalarySettled ? 'ok' : ''}">${salaryLabel}</span>
                 </div>
               </button>
@@ -1125,15 +1142,20 @@ ${wageLine}`;
           </div>
         </header>
         <main class="content detail">
-          ${lock ? '<p class="muted">已对账，不能修改或删除。管理员关闭交账后才能再改。</p>' : ''}
+          ${lock ? '<p class="muted">已对账，不能修改或删除。可申请修改，管理员同意后才能再改。</p>' : ''}
+          ${trip.editRequestPending ? '<p class="muted">已提交修改申请，等待管理员处理。</p>' : ''}
           <p class="section-label">本圈结算</p>
           <section class="card"><pre class="summary-pre">${esc(summaryBody(sum))}</pre></section>
           <p class="section-label">交账与工资状态</p>
           <section class="card">
             ${trip.isAudited ? '<p class="muted">已对账</p>' : ''}
+            ${trip.editRequestPending ? `<p class="muted">改账申请：${esc(trip.editRequestReason || '未填写原因')}</p>` : ''}
             <label class="switch-row"><div><div>是否已交账</div><div class="muted">${trip.isReconciled ? '已交账' : '未交账'}</div></div><input type="checkbox" id="f-recon" ${trip.isReconciled ? 'checked' : ''} ${lock ? 'disabled' : ''}></label>
             <label class="switch-row"><div><div>是否已工资结算</div><div class="muted">${trip.isSalarySettled ? '已结算' : '未结算'}</div></div><input type="checkbox" id="f-salary" ${trip.isSalarySettled ? 'checked' : ''} ${lock ? 'disabled' : ''}></label>
+            ${!isAdmin && lock && !trip.editRequestPending ? '<button type="button" class="btn" id="btn-request-edit">申请修改</button>' : ''}
             ${isAdmin && trip.isReconciled && !trip.isAudited ? '<button type="button" class="btn" id="btn-mark-audit">标记已对账</button>' : ''}
+            ${isAdmin && trip.isReconciled && trip.isAudited ? '<button type="button" class="btn" id="btn-unmark-audit">取消已对账</button>' : ''}
+            ${isAdmin && trip.editRequestPending ? '<button type="button" class="btn primary" id="btn-approve-edit">同意修改</button><button type="button" class="btn" id="btn-reject-edit">拒绝修改</button>' : ''}
             ${isAdmin && trip.isReconciled ? '<button type="button" class="btn" id="btn-close-recon">关闭交账</button>' : ''}
           </section>
           <p class="section-label">路线明细（含运费、信息费）</p>
@@ -1187,7 +1209,58 @@ ${wageLine}`;
       if (markAudit) markAudit.addEventListener('click', async () => {
         trip.isReconciled = true;
         trip.isAudited = true;
+        trip.editRequestPending = false;
+        trip.editRequestReason = '';
+        trip.editRequestAt = 0;
         await this.commit();
+      });
+      const unmarkAudit = document.getElementById('btn-unmark-audit');
+      if (unmarkAudit) unmarkAudit.addEventListener('click', async () => {
+        trip.isAudited = false;
+        trip.editRequestPending = false;
+        trip.editRequestReason = '';
+        trip.editRequestAt = 0;
+        await this.commit();
+      });
+      const requestEdit = document.getElementById('btn-request-edit');
+      if (requestEdit) requestEdit.addEventListener('click', async () => {
+        const reason = window.prompt('请填写申请修改的原因');
+        if (!reason || !String(reason).trim()) {
+          this.toast('未填写原因，未提交申请');
+          return;
+        }
+        try {
+          await this.api.requestEdit(trip.id, String(reason).trim());
+          trip.editRequestPending = true;
+          trip.editRequestReason = String(reason).trim();
+          trip.editRequestAt = Date.now();
+          this.toast('已提交修改申请');
+          this.render();
+        } catch (e) {
+          this.toast(e.message || String(e));
+        }
+      });
+      const approveEdit = document.getElementById('btn-approve-edit');
+      if (approveEdit) approveEdit.addEventListener('click', async () => {
+        try {
+          await this.api.decideEditRequest(trip.id, true);
+          this.toast('已同意修改申请');
+          await this.loadLedger();
+          this.render();
+        } catch (e) {
+          this.toast(e.message || String(e));
+        }
+      });
+      const rejectEdit = document.getElementById('btn-reject-edit');
+      if (rejectEdit) rejectEdit.addEventListener('click', async () => {
+        try {
+          await this.api.decideEditRequest(trip.id, false);
+          this.toast('已拒绝修改申请');
+          await this.loadLedger();
+          this.render();
+        } catch (e) {
+          this.toast(e.message || String(e));
+        }
       });
       const closeRecon = document.getElementById('btn-close-recon');
       if (closeRecon) closeRecon.addEventListener('click', async () => {
@@ -1206,6 +1279,9 @@ ${wageLine}`;
         }
         trip.isReconciled = false;
         trip.isAudited = false;
+        trip.editRequestPending = false;
+        trip.editRequestReason = '';
+        trip.editRequestAt = 0;
         await this.commit();
       });
 
