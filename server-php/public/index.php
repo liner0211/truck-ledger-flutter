@@ -1324,6 +1324,15 @@ if (strpos($uri, '/api/') === 0) {
             }
         }
 
+        if (preg_match('#^/api/admin/users/(\d+)/attachments$#', $uri, $m) && $method === 'GET') {
+            AdminAuthService::requirePermission($admin, 'ledger.read');
+            $userId = (int)$m[1];
+            if (AdminService::getUser($pdo, $userId) === null) {
+                JsonResponse::error('用户不存在', 404);
+            }
+            JsonResponse::send(AttachmentService::list($cfg, $userId));
+        }
+
         if (preg_match('#^/api/admin/users/(\d+)/attachments/([^/]+)$#', $uri, $m)) {
             $userId = (int)$m[1];
             $filename = urldecode($m[2]);
@@ -1415,6 +1424,15 @@ if (strpos($uri, '/admin/api/') === 0) {
             AdminService::notifyLedgerNote($pdo, $cfg, $userId, $result);
             JsonResponse::send($result);
         }
+    }
+
+    if (preg_match('#^/admin/api/users/(\d+)/attachments$#', $uri, $m) && $method === 'GET') {
+        AdminAuthService::requirePermission($sessionAdmin, 'ledger.read');
+        $userId = (int)$m[1];
+        if (AdminService::getUser($pdo, $userId) === null) {
+            JsonResponse::error('用户不存在', 404);
+        }
+        JsonResponse::send(AttachmentService::list($cfg, $userId));
     }
 
     if (preg_match('#^/admin/api/users/(\d+)/attachments/([^/]+)$#', $uri, $m)) {

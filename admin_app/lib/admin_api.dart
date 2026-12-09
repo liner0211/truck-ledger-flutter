@@ -339,6 +339,12 @@ class AdminApi {
         if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
       };
 
+  Future<Set<String>> listUserAttachments(int userId) async {
+    final m = await _json('GET', '/api/admin/users/$userId/attachments');
+    final files = m['files'] as List? ?? [];
+    return files.map((e) => '$e').toSet();
+  }
+
   Future<List<int>> downloadAttachment(int userId, String filename) async {
     final enc = Uri.encodeComponent(filename);
     final res = await http

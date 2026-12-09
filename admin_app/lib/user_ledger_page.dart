@@ -151,15 +151,32 @@ class _UserLedgerPageState extends State<UserLedgerPage> {
     setState(() => _saving = true);
     try {
       final api = context.read<AdminSession>().api;
-      final names = book.collectAttachmentFilenames().toList();
-      for (var i = 0; i < names.length; i++) {
-        final name = names[i];
-        final f = await AttachmentStore.fileFor(name);
-        if (!f.existsSync()) continue;
-        _setProgress('上传附件 ${i + 1}/${names.length}', (i + 1) / (names.length + 1));
+      // 仅上传云端尚无的附件；发说明/改金额未新增图片时不再整批重传
+      final needed = book.collectAttachmentFilenames();
+      if (needed.isNotEmpty) {
+        _setProgress('检查云端附件…', 0.05);
+        Set<String> remote = {};
         try {
-          await api.uploadAttachment(_userId, name, await f.readAsBytes());
+          remote = await api.listUserAttachments(_userId);
         } catch (_) {}
+        final toUpload = <String>[];
+        for (final name in needed) {
+          if (remote.contains(name)) continue;
+          final f = await AttachmentStore.fileFor(name);
+          if (!f.existsSync() || f.lengthSync() <= 0) continue;
+          toUpload.add(name);
+        }
+        for (var i = 0; i < toUpload.length; i++) {
+          final name = toUpload[i];
+          final f = await AttachmentStore.fileFor(name);
+          _setProgress(
+            '上传附件 ${i + 1}/${toUpload.length}',
+            0.1 + 0.8 * (i + 1) / (toUpload.length + 1),
+          );
+          try {
+            await api.uploadAttachment(_userId, name, await f.readAsBytes());
+          } catch (_) {}
+        }
       }
       _setProgress(note == null ? '保存账本…' : '发送说明并保存…', 0.95);
       final payload = book.toJson();
