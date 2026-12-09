@@ -204,9 +204,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
 
     final session = context.watch<AdminSession>();
+    final showDash = admin.can('dashboard.read');
     final showPending = admin.can('ledger.read');
+    final showOps = admin.can('admins.manage') || admin.can('operators.manage');
     final pages = <Widget>[
-      const DashboardPage(),
+      if (showDash) const DashboardPage(),
       if (showPending) const PendingAuditsPage(),
       const UsersPage(),
       MessagesPage(
@@ -218,7 +220,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         openThreadId: session.pendingThreadId,
       ),
       if (admin.can('control.write')) const ControlPage(),
-      if (admin.can('admins.manage')) const OperatorsPage(),
+      if (showOps) const OperatorsPage(),
     ];
     final messagesIndex = pages.indexWhere((w) => w is MessagesPage);
     if (session.pendingMessagesTab != null &&
@@ -231,7 +233,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
 
     final navDestinations = <NavigationDestination>[
-      const NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: '总览'),
+      if (showDash)
+        const NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: '总览'),
       if (showPending)
         const NavigationDestination(
           icon: Icon(Icons.fact_check_outlined),
@@ -256,20 +259,21 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       ),
       if (admin.can('control.write'))
         const NavigationDestination(icon: Icon(Icons.tune_outlined), selectedIcon: Icon(Icons.tune), label: '控制面'),
-      if (admin.can('admins.manage'))
-        const NavigationDestination(
-          icon: Icon(Icons.admin_panel_settings_outlined),
-          selectedIcon: Icon(Icons.admin_panel_settings),
-          label: '会计',
+      if (showOps)
+        NavigationDestination(
+          icon: const Icon(Icons.admin_panel_settings_outlined),
+          selectedIcon: const Icon(Icons.admin_panel_settings),
+          label: admin.isSuper ? '运营账号' : '会计账号',
         ),
     ];
 
     final railDestinations = <NavigationRailDestination>[
-      const NavigationRailDestination(
-        icon: Icon(Icons.dashboard_outlined),
-        selectedIcon: Icon(Icons.dashboard),
-        label: Text('总览'),
-      ),
+      if (showDash)
+        const NavigationRailDestination(
+          icon: Icon(Icons.dashboard_outlined),
+          selectedIcon: Icon(Icons.dashboard),
+          label: Text('总览'),
+        ),
       if (showPending)
         const NavigationRailDestination(
           icon: Icon(Icons.fact_check_outlined),
@@ -302,11 +306,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           selectedIcon: Icon(Icons.tune),
           label: Text('控制面'),
         ),
-      if (admin.can('admins.manage'))
-        const NavigationRailDestination(
-          icon: Icon(Icons.admin_panel_settings_outlined),
-          selectedIcon: Icon(Icons.admin_panel_settings),
-          label: Text('会计账号'),
+      if (showOps)
+        NavigationRailDestination(
+          icon: const Icon(Icons.admin_panel_settings_outlined),
+          selectedIcon: const Icon(Icons.admin_panel_settings),
+          label: Text(admin.isSuper ? '运营账号' : '会计账号'),
         ),
     ];
 

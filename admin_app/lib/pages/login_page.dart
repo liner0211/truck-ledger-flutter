@@ -149,6 +149,11 @@ class _LoginPageState extends State<LoginPage> {
                                 )
                               : const Text('登录'),
                         ),
+                        const SizedBox(height: 12),
+                        TextButton(
+                          onPressed: s.busy ? null : () => _showRegister(s),
+                          child: const Text('申请会计/老板账号'),
+                        ),
                       ],
                     ),
                   ),
@@ -167,5 +172,52 @@ class _LoginPageState extends State<LoginPage> {
       _pass.text,
       baseUrl: kReleaseMode ? null : _url.text,
     );
+  }
+
+  Future<void> _showRegister(AdminSession s) async {
+    final user = TextEditingController(text: _user.text);
+    final pass = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('申请管理端账号'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('提交后需开发者审核，通过前无法登录。'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: user,
+              decoration: const InputDecoration(labelText: '用户名'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: pass,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: '密码（至少 6 位）'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('提交申请')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final base = kReleaseMode ? null : _url.text.trim();
+      if (base != null && base.isNotEmpty) {
+        s.api.baseUrl = base;
+      }
+      await s.api.registerAdmin(user.text.trim(), pass.text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已提交，请等待开发者审核')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
   }
 }

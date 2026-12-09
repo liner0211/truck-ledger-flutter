@@ -10,6 +10,7 @@ import '../app_nav.dart';
 import '../ui/chat_room_screen.dart';
 import '../ui/messages_hub_screen.dart';
 import '../ui/message_detail_screen.dart';
+import '../ui/support_chat_screen.dart';
 
 /// 系统通知栏（不依赖 Google）。
 /// - 前台：不弹系统横幅（由 InAppNotifier 负责），避免 iOS「前台才弹」的错觉
@@ -61,7 +62,7 @@ class LocalPushService with WidgetsBindingObserver {
         const AndroidNotificationChannel(
           _channelId,
           _channelName,
-          description: '站内信、客服与聊天',
+          description: '站内信、开发者消息与聊天',
           importance: Importance.high,
         ),
       );
@@ -120,10 +121,17 @@ class LocalPushService with WidgetsBindingObserver {
       );
       return;
     }
+    if (type == 'support') {
+      AppNav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const SupportChatScreen(),
+        ),
+      );
+      return;
+    }
     final tab = switch (type) {
-      'support' => 1,
-      'chat' => 2,
-      'hub' => (id ?? 0).clamp(0, 2),
+      'chat' => 1,
+      'hub' => (id ?? 0).clamp(0, 1),
       _ => 0,
     };
     AppNav.push(
@@ -155,7 +163,7 @@ class LocalPushService with WidgetsBindingObserver {
     final androidDetails = AndroidNotificationDetails(
       _channelId,
       _channelName,
-      channelDescription: '站内信、客服与聊天',
+      channelDescription: '站内信、开发者消息与聊天',
       importance: Importance.high,
       priority: Priority.high,
       playSound: true,

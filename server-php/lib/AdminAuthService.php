@@ -4,34 +4,51 @@ declare(strict_types=1);
 /**
  * 管理员身份：Web Session + Flutter Admin JWT（typ=admin）。
  * role:
- *   - super    = 开发者/维护者（底层控制面、运营账号、删用户、设备/快照等）
- *   - operator = 会计管理员（用户与账本业务数据，不可动底层配置）
+ *   - super    = 开发者/主管理（审批、控制面、用户来信、私聊监管）
+ *   - boss     = 老板（对账 + 启停用户 + 管会计账号）
+ *   - operator = 会计（对账/审阅，不管账号）
+ * status: pending | approved | rejected
  */
 final class AdminAuthService
 {
     public const ROLE_SUPER = 'super';
+    public const ROLE_BOSS = 'boss';
     public const ROLE_OPERATOR = 'operator';
+
+    public const STATUS_PENDING = 'pending';
+    public const STATUS_APPROVED = 'approved';
+    public const STATUS_REJECTED = 'rejected';
 
     /** @return list<string> */
     public static function permissionsForRole(string $role): array
     {
-        // 会计管理员：业务运营（看改用户/账本、发消息），不含底层维护
+        // 会计：账本与站内信，不可启停用户、不管运营账号
         $accountant = [
-            'dashboard.read',
             'users.read',
-            'users.write',
+            'users.write', // 延期/重置密码等业务写；启停另需 users.enable
             'messages.send',
-            'messages.manage', // 列表/已读回执/强制删除/客服会话
+            'messages.manage', // 站内信列表/已读/强制删（客服/用户聊天 API 另限 super）
             'ledger.read',
             'ledger.write',
         ];
+        if ($role === self::ROLE_BOSS) {
+            return array_values(array_unique(array_merge($accountant, [
+                'users.enable',
+                'operators.manage',
+            ])));
+        }
         if ($role === self::ROLE_SUPER) {
             return array_values(array_unique(array_merge($accountant, [
+                'dashboard.read',
+                'users.enable',
                 'users.delete',
                 'control.write',
                 'admins.manage',
+                'operators.manage',
                 'devices.write',
                 'snapshots.restore',
+                'messages.support', // 用户来信
+                'messages.chat_moderate',
             ])));
         }
         return $accountant;
@@ -39,7 +56,25 @@ final class AdminAuthService
 
     public static function roleLabel(string $role): string
     {
-        return $role === self::ROLE_SUPER ? '开发者' : '会计管理员';
+        return match ($role) {
+            self::ROLE_SUPER => '开发者',
+            self::ROLE_BOSS => '老板',
+            default => '会计',
+        };
+    }
+
+    public static function statusLabel(string $status): string
+    {
+        return match ($status) {
+            self::STATUS_PENDING => '待审核',
+            self::STATUS_REJECTED => '已拒绝',
+            default => '已通过',
+        };
+    }
+
+    public static function isApprovedRole(string $role): bool
+    {
+        return in_array($role, [self::ROLE_SUPER, self::ROLE_BOSS, self::ROLE_OPERATOR], true);
     }
 
     public static function can(?array $admin, string $permission): bool
@@ -48,6 +83,10 @@ final class AdminAuthService
             return false;
         }
         if ((int)($admin['is_enabled'] ?? 0) !== 1) {
+            return false;
+        }
+        $status = (string)($admin['status'] ?? self::STATUS_APPROVED);
+        if ($status !== self::STATUS_APPROVED) {
             return false;
         }
         $role = (string)($admin['role'] ?? '');
@@ -61,16 +100,40 @@ final class AdminAuthService
         }
     }
 
+    /** 老板/开发者可管会计；仅开发者可管老板与待审。 */
+    public static function canManageAdmin(?array $actor, array $target): bool
+    {
+        if ($actor === null) {
+            return false;
+        }
+        $actorRole = (string)($actor['role'] ?? '');
+        $targetRole = (string)($target['role'] ?? '');
+        $targetStatus = (string)($target['status'] ?? self::STATUS_APPROVED);
+        if ($actorRole === self::ROLE_SUPER) {
+            return $targetRole !== self::ROLE_SUPER;
+        }
+        if ($actorRole === self::ROLE_BOSS && self::can($actor, 'operators.manage')) {
+            return $targetRole === self::ROLE_OPERATOR && $targetStatus === self::STATUS_APPROVED;
+        }
+        return false;
+    }
+
     public static function publicAdmin(array $row): array
     {
         $role = (string)$row['role'];
+        $status = (string)($row['status'] ?? self::STATUS_APPROVED);
         return [
             'id' => (int)$row['id'],
             'username' => (string)$row['username'],
             'role' => $role,
             'role_label' => self::roleLabel($role),
+            'status' => $status,
+            'status_label' => self::statusLabel($status),
             'is_enabled' => (int)($row['is_enabled'] ?? 1) === 1,
-            'permissions' => self::permissionsForRole($role),
+            'permissions' => $status === self::STATUS_APPROVED
+                ? self::permissionsForRole($role)
+                : [],
+            'created_at' => isset($row['created_at']) ? (int)$row['created_at'] : null,
             'last_login_at' => isset($row['last_login_at']) ? (int)$row['last_login_at'] : null,
         ];
     }
@@ -91,22 +154,29 @@ final class AdminAuthService
         return $row ?: null;
     }
 
-    public static function verifyLogin(PDO $pdo, string $username, string $password): ?array
+    /**
+     * @return array{ok:true,admin:array}|array{ok:false,reason:string}
+     */
+    public static function verifyLogin(PDO $pdo, string $username, string $password): array
     {
         $row = self::findByUsername($pdo, $username);
-        if (!$row) {
-            return null;
+        if (!$row || !password_verify($password, (string)$row['password_hash'])) {
+            return ['ok' => false, 'reason' => '用户名或密码错误'];
+        }
+        $status = (string)($row['status'] ?? self::STATUS_APPROVED);
+        if ($status === self::STATUS_PENDING) {
+            return ['ok' => false, 'reason' => '账号待开发者审核，通过前无法登录'];
+        }
+        if ($status === self::STATUS_REJECTED) {
+            return ['ok' => false, 'reason' => '注册申请已被拒绝'];
         }
         if ((int)($row['is_enabled'] ?? 0) !== 1) {
-            return null;
-        }
-        if (!password_verify($password, (string)$row['password_hash'])) {
-            return null;
+            return ['ok' => false, 'reason' => '账号已禁用'];
         }
         $now = (int)(microtime(true) * 1000);
         $pdo->prepare('UPDATE admins SET last_login_at=? WHERE id=?')->execute([$now, $row['id']]);
         $row['last_login_at'] = $now;
-        return $row;
+        return ['ok' => true, 'admin' => $row];
     }
 
     public static function createToken(array $admin, array $cfg): string
@@ -136,7 +206,10 @@ final class AdminAuthService
         }
         $id = (int)($payload['sub'] ?? 0);
         $admin = self::findById($pdo, $id);
-        if ($admin === null || (int)($admin['is_enabled'] ?? 0) !== 1) {
+        if ($admin === null
+            || (int)($admin['is_enabled'] ?? 0) !== 1
+            || (string)($admin['status'] ?? self::STATUS_APPROVED) !== self::STATUS_APPROVED
+        ) {
             JsonResponse::error('管理员账号不可用', 401);
         }
         $ver = (int)($payload['ver'] ?? -1);
@@ -155,7 +228,10 @@ final class AdminAuthService
             return null;
         }
         $admin = self::findById($pdo, $id);
-        if ($admin === null || (int)($admin['is_enabled'] ?? 0) !== 1) {
+        if ($admin === null
+            || (int)($admin['is_enabled'] ?? 0) !== 1
+            || (string)($admin['status'] ?? self::STATUS_APPROVED) !== self::STATUS_APPROVED
+        ) {
             return null;
         }
         return $admin;
@@ -170,16 +246,41 @@ final class AdminAuthService
         $_SESSION['truck_ledger_admin_csrf'] = bin2hex(random_bytes(16));
     }
 
-    public static function listAdmins(PDO $pdo): array
+    /** @return list<array<string,mixed>> */
+    public static function listAdmins(PDO $pdo, ?array $actor = null): array
     {
         $out = [];
         foreach ($pdo->query('SELECT * FROM admins ORDER BY id') as $row) {
+            if ($actor !== null) {
+                $actorRole = (string)($actor['role'] ?? '');
+                if ($actorRole === self::ROLE_BOSS) {
+                    // 老板只看已通过的会计
+                    if ((string)$row['role'] !== self::ROLE_OPERATOR
+                        || (string)($row['status'] ?? self::STATUS_APPROVED) !== self::STATUS_APPROVED
+                    ) {
+                        continue;
+                    }
+                }
+            }
             $out[] = self::publicAdmin($row);
         }
         return $out;
     }
 
-    public static function createOperator(PDO $pdo, string $username, string $password, ?int $actorId): array
+    /** @return list<array<string,mixed>> */
+    public static function listPending(PDO $pdo): array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM admins WHERE status=? ORDER BY created_at ASC');
+        $stmt->execute([self::STATUS_PENDING]);
+        $out = [];
+        foreach ($stmt as $row) {
+            $out[] = self::publicAdmin($row);
+        }
+        return $out;
+    }
+
+    /** 自助注册：待审，不可登录。 */
+    public static function registerPending(PDO $pdo, string $username, string $password): array
     {
         $u = trim($username);
         if (!preg_match('/^[A-Za-z0-9_]{3,32}$/', $u)) {
@@ -192,9 +293,86 @@ final class AdminAuthService
         $now = (int)(microtime(true) * 1000);
         try {
             $pdo->prepare(
-                'INSERT INTO admins (username, password_hash, role, is_enabled, token_version, created_at)
-                 VALUES (?,?,?,?,0,?)'
-            )->execute([$u, $hash, self::ROLE_OPERATOR, 1, $now]);
+                'INSERT INTO admins (username, password_hash, role, status, is_enabled, token_version, created_at)
+                 VALUES (?,?,?,?,0,0,?)'
+            )->execute([$u, $hash, self::ROLE_OPERATOR, self::STATUS_PENDING, $now]);
+        } catch (PDOException $e) {
+            if (str_contains($e->getMessage(), 'UNIQUE')) {
+                throw new InvalidArgumentException('管理员用户名已存在');
+            }
+            throw $e;
+        }
+        $id = (int)$pdo->lastInsertId();
+        AppControlService::audit($pdo, null, 'ADMIN_REGISTER', 'admin', (string)$id, [
+            'username' => $u,
+        ]);
+        return self::publicAdmin(self::findById($pdo, $id));
+    }
+
+    public static function approveAdmin(PDO $pdo, int $adminId, string $role, ?int $actorId): array
+    {
+        if (!in_array($role, [self::ROLE_BOSS, self::ROLE_OPERATOR], true)) {
+            throw new InvalidArgumentException('只能授予老板或会计角色');
+        }
+        $row = self::findById($pdo, $adminId);
+        if (!$row) {
+            throw new InvalidArgumentException('账号不存在');
+        }
+        if ((string)($row['status'] ?? '') !== self::STATUS_PENDING) {
+            throw new InvalidArgumentException('该账号不在待审状态');
+        }
+        $pdo->prepare(
+            'UPDATE admins SET role=?, status=?, is_enabled=1, token_version=token_version+1 WHERE id=?'
+        )->execute([$role, self::STATUS_APPROVED, $adminId]);
+        AppControlService::audit($pdo, $actorId, 'ADMIN_APPROVE', 'admin', (string)$adminId, [
+            'role' => $role,
+        ]);
+        return self::publicAdmin(self::findById($pdo, $adminId));
+    }
+
+    public static function rejectAdmin(PDO $pdo, int $adminId, ?int $actorId): bool
+    {
+        $row = self::findById($pdo, $adminId);
+        if (!$row) {
+            return false;
+        }
+        if ((string)($row['status'] ?? '') !== self::STATUS_PENDING) {
+            throw new InvalidArgumentException('该账号不在待审状态');
+        }
+        $pdo->prepare(
+            'UPDATE admins SET status=?, is_enabled=0, token_version=token_version+1 WHERE id=?'
+        )->execute([self::STATUS_REJECTED, $adminId]);
+        AppControlService::audit($pdo, $actorId, 'ADMIN_REJECT', 'admin', (string)$adminId, [
+            'username' => (string)$row['username'],
+        ]);
+        return true;
+    }
+
+    /** 开发者直接创建已通过的会计/老板。 */
+    public static function createOperator(
+        PDO $pdo,
+        string $username,
+        string $password,
+        ?int $actorId,
+        string $role = self::ROLE_OPERATOR
+    ): array {
+        if (!in_array($role, [self::ROLE_BOSS, self::ROLE_OPERATOR], true)) {
+            throw new InvalidArgumentException('只能创建老板或会计');
+        }
+        $u = trim($username);
+        if (!preg_match('/^[A-Za-z0-9_]{3,32}$/', $u)) {
+            throw new InvalidArgumentException('用户名须为 3–32 位字母数字下划线');
+        }
+        if (strlen($password) < 6) {
+            throw new InvalidArgumentException('密码至少 6 位');
+        }
+        $hash = password_hash($password, PASSWORD_BCRYPT);
+        $now = (int)(microtime(true) * 1000);
+        try {
+            $pdo->prepare(
+                'INSERT INTO admins (username, password_hash, role, status, is_enabled, token_version, created_at)
+                 VALUES (?,?,?,?,1,0,?)'
+            )->execute([$u, $hash, $role, self::STATUS_APPROVED, $now]);
         } catch (PDOException $e) {
             if (str_contains($e->getMessage(), 'UNIQUE')) {
                 throw new InvalidArgumentException('管理员用户名已存在');
@@ -204,20 +382,24 @@ final class AdminAuthService
         $id = (int)$pdo->lastInsertId();
         AppControlService::audit($pdo, $actorId, 'ADMIN_CREATE', 'admin', (string)$id, [
             'username' => $u,
-            'role' => self::ROLE_OPERATOR,
+            'role' => $role,
         ]);
         return self::publicAdmin(self::findById($pdo, $id));
     }
 
-    public static function setEnabled(PDO $pdo, int $adminId, bool $enabled, ?int $actorId): bool
+    public static function setEnabled(PDO $pdo, int $adminId, bool $enabled, ?array $actor): bool
     {
         $row = self::findById($pdo, $adminId);
         if (!$row) {
             return false;
         }
+        if (!self::canManageAdmin($actor, $row)) {
+            throw new InvalidArgumentException('无权操作该账号');
+        }
         if ((string)$row['role'] === self::ROLE_SUPER && !$enabled) {
             throw new InvalidArgumentException('不能禁用开发者账号');
         }
+        $actorId = $actor !== null ? (int)($actor['id'] ?? 0) : null;
         $pdo->prepare(
             'UPDATE admins SET is_enabled=?, token_version=token_version+1 WHERE id=?'
         )->execute([$enabled ? 1 : 0, $adminId]);
@@ -227,7 +409,7 @@ final class AdminAuthService
         return true;
     }
 
-    public static function resetPassword(PDO $pdo, int $adminId, string $newPassword, ?int $actorId): bool
+    public static function resetPassword(PDO $pdo, int $adminId, string $newPassword, ?array $actor): bool
     {
         if (strlen($newPassword) < 6) {
             throw new InvalidArgumentException('密码至少 6 位');
@@ -236,6 +418,13 @@ final class AdminAuthService
         if (!$row) {
             return false;
         }
+        if (!self::canManageAdmin($actor, $row)) {
+            throw new InvalidArgumentException('无权操作该账号');
+        }
+        if ((string)$row['role'] === self::ROLE_SUPER) {
+            throw new InvalidArgumentException('不能重置开发者密码（请用配置文件）');
+        }
+        $actorId = $actor !== null ? (int)($actor['id'] ?? 0) : null;
         $hash = password_hash($newPassword, PASSWORD_BCRYPT);
         $pdo->prepare(
             'UPDATE admins SET password_hash=?, token_version=token_version+1 WHERE id=?'
@@ -244,8 +433,8 @@ final class AdminAuthService
         return true;
     }
 
-    /** 删除会计管理员账号（不可删开发者 super） */
-    public static function deleteAdmin(PDO $pdo, int $adminId, ?int $actorId): bool
+    /** 删除运营账号（不可删开发者） */
+    public static function deleteAdmin(PDO $pdo, int $adminId, ?array $actor): bool
     {
         $row = self::findById($pdo, $adminId);
         if (!$row) {
@@ -254,6 +443,10 @@ final class AdminAuthService
         if ((string)$row['role'] === self::ROLE_SUPER) {
             throw new InvalidArgumentException('不能删除开发者账号');
         }
+        if (!self::canManageAdmin($actor, $row)) {
+            throw new InvalidArgumentException('无权删除该账号');
+        }
+        $actorId = $actor !== null ? (int)($actor['id'] ?? 0) : null;
         if ($actorId !== null && $actorId === $adminId) {
             throw new InvalidArgumentException('不能删除当前登录账号');
         }
@@ -262,6 +455,16 @@ final class AdminAuthService
             'username' => (string)$row['username'],
         ]);
         return true;
+    }
+
+    /** 默认接待用户来信的开发者 id（第一个 super）。 */
+    public static function primarySuperAdminId(PDO $pdo): int
+    {
+        $stmt = $pdo->query(
+            "SELECT id FROM admins WHERE role='super' AND is_enabled=1 AND COALESCE(status,'approved')='approved' ORDER BY id ASC LIMIT 1"
+        );
+        $id = (int)($stmt->fetchColumn() ?: 0);
+        return $id;
     }
 
     /** 仅允许站内 /admin/ 路径，防止开放重定向 */
@@ -306,7 +509,10 @@ final class AdminAuthService
             return null;
         }
         $admin = self::findById($pdo, (int)$row['admin_id']);
-        if ($admin === null || (int)($admin['is_enabled'] ?? 0) !== 1) {
+        if ($admin === null
+            || (int)($admin['is_enabled'] ?? 0) !== 1
+            || (string)($admin['status'] ?? self::STATUS_APPROVED) !== self::STATUS_APPROVED
+        ) {
             return null;
         }
         return [

@@ -126,6 +126,15 @@ class AdminSession extends ChangeNotifier {
 
   Future<void> pollOnForeground({bool notifyMissed = true}) async {
     if (!isLoggedIn) return;
+    // 用户来信仅开发者接待
+    if (admin?.can('messages.support') != true) {
+      unreadBadge = 0;
+      if (realtime.connectionState.value != RealtimeConnState.online) {
+        _connectRealtime();
+      }
+      notifyListeners();
+      return;
+    }
     final prev = unreadBadge;
     try {
       final threads = await api.supportThreads();
@@ -140,8 +149,8 @@ class AdminSession extends ChangeNotifier {
       }
       if (notifyMissed && unreadBadge > prev) {
         _notifyAdmin(
-          title: '客服未读',
-          body: '有 $unreadBadge 条客服消息待处理',
+          title: '用户来信',
+          body: '有 $unreadBadge 条未读用户消息',
           payload: 'hub:2',
           onTap: () {
             pendingMessagesTab = 2;
@@ -201,6 +210,7 @@ class AdminSession extends ChangeNotifier {
       return;
     }
     if (type == 'support') {
+      if (admin?.can('messages.support') != true) return;
       if (event == 'read') return;
       if (event != 'message') return;
       if (e['sender_role'] == 'admin') return;
@@ -208,7 +218,7 @@ class AdminSession extends ChangeNotifier {
       final who = (e['username'] as String?)?.trim();
       final payload = (tid != null && tid > 0) ? 'support:$tid' : 'hub:2';
       _notifyAdmin(
-        title: who != null && who.isNotEmpty ? '$who 发来客服消息' : '新的客服消息',
+        title: who != null && who.isNotEmpty ? '$who 发给开发者' : '新的用户来信',
         body: (e['preview'] as String?) ?? '',
         payload: payload,
         onTap: () {
@@ -221,6 +231,7 @@ class AdminSession extends ChangeNotifier {
       return;
     }
     if (type == 'chat') {
+      if (admin?.can('messages.chat_moderate') != true) return;
       if (event != 'message') return;
       final who = (e['sender_username'] as String?)?.trim();
       _notifyAdmin(

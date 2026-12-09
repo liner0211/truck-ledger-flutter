@@ -26,14 +26,36 @@ class MessagesPage extends StatefulWidget {
 
 class _MessagesPageState extends State<MessagesPage>
     with SingleTickerProviderStateMixin {
-  late final TabController _tabs;
+  TabController? _tabs;
+  int _tabCount = 2;
+  VoidCallback? _inboxReload;
+  VoidCallback? _supportReload;
+
+  bool get _isSuper =>
+      context.read<AdminSession>().admin?.isSuper == true;
 
   @override
   void initState() {
     super.initState();
-    final initial = (widget.initialTab ?? 0).clamp(0, 3);
-    _tabs = TabController(length: 4, vsync: this, initialIndex: initial);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _handleDeepOpen());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _ensureTabs();
+      _handleDeepOpen();
+    });
+  }
+
+  void _ensureTabs() {
+    final count = _isSuper ? 4 : 2;
+    var initial = (widget.initialTab ?? 0).clamp(0, count - 1);
+    // 非开发者忽略客服/用户聊天深链
+    if (!_isSuper && (widget.initialTab ?? 0) >= 2) {
+      initial = 1;
+    }
+    if (_tabs != null && _tabCount == count) return;
+    _tabs?.dispose();
+    _tabCount = count;
+    _tabs = TabController(length: count, vsync: this, initialIndex: initial);
+    setState(() {});
   }
 
   Future<void> _handleDeepOpen() async {
@@ -45,18 +67,20 @@ class _MessagesPageState extends State<MessagesPage>
         isScrollControlled: true,
         builder: (ctx) => _InboxDetailSheet(
           messageId: mid,
-          onChanged: () async {},
+          onChanged: () async => _inboxReload?.call(),
         ),
       );
-    } else if (tid != null && tid > 0) {
+      _inboxReload?.call();
+    } else if (tid != null && tid > 0 && _isSuper) {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
         builder: (ctx) => _SupportDetailSheet(
           threadId: tid,
-          onChanged: () async {},
+          onChanged: () async => _supportReload?.call(),
         ),
       );
+      _supportReload?.call();
     }
     if (mounted) {
       context.read<AdminSession>().clearPendingNav();
@@ -65,12 +89,31 @@ class _MessagesPageState extends State<MessagesPage>
 
   @override
   void dispose() {
-    _tabs.dispose();
+    _tabs?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final isSuper = context.watch<AdminSession>().admin?.isSuper == true;
+    if (_tabs == null || _tabCount != (isSuper ? 4 : 2)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _ensureTabs();
+      });
+      return const Center(child: CircularProgressIndicator());
+    }
+    final tabs = <Tab>[
+      const Tab(text: '发送'),
+      const Tab(text: '站内信'),
+      if (isSuper) const Tab(text: '用户来信'),
+      if (isSuper) const Tab(text: '用户聊天'),
+    ];
+    final views = <Widget>[
+      const _ComposeTab(),
+      _InboxManageTab(onRegisterReload: (fn) => _inboxReload = fn),
+      if (isSuper) _SupportTab(onRegisterReload: (fn) => _supportReload = fn),
+      if (isSuper) const _UserChatAdminTab(),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -78,28 +121,20 @@ class _MessagesPageState extends State<MessagesPage>
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           child: PageHeader(
             title: '消息',
-            subtitle: '站内通知 · 客服 · 用户聊天监管',
+            subtitle: isSuper
+                ? '站内通知 · 用户来信 · 用户聊天监管'
+                : '站内通知发送与管理',
           ),
         ),
         TabBar(
           controller: _tabs,
           isScrollable: true,
-          tabs: const [
-            Tab(text: '发送'),
-            Tab(text: '站内信'),
-            Tab(text: '客服'),
-            Tab(text: '用户聊天'),
-          ],
+          tabs: tabs,
         ),
         Expanded(
           child: TabBarView(
             controller: _tabs,
-            children: const [
-              _ComposeTab(),
-              _InboxManageTab(),
-              _SupportTab(),
-              _UserChatAdminTab(),
-            ],
+            children: views,
           ),
         ),
       ],
@@ -239,7 +274,9 @@ class _ComposeTabState extends State<_ComposeTab> {
 }
 
 class _InboxManageTab extends StatefulWidget {
-  const _InboxManageTab();
+  const _InboxManageTab({this.onRegisterReload});
+
+  final void Function(VoidCallback reload)? onRegisterReload;
 
   @override
   State<_InboxManageTab> createState() => _InboxManageTabState();
@@ -256,6 +293,7 @@ class _InboxManageTabState extends State<_InboxManageTab> {
   @override
   void initState() {
     super.initState();
+    widget.onRegisterReload?.call(() => _load(silent: true));
     _load();
     _rtSub = context.read<AdminSession>().realtimeEvents.listen((e) {
       if (e['type'] == 'inbox' && mounted) {
@@ -562,7 +600,9 @@ class _InboxDetailSheetState extends State<_InboxDetailSheet> {
 }
 
 class _SupportTab extends StatefulWidget {
-  const _SupportTab();
+  const _SupportTab({this.onRegisterReload});
+
+  final void Function(VoidCallback reload)? onRegisterReload;
 
   @override
   State<_SupportTab> createState() => _SupportTabState();
@@ -578,6 +618,7 @@ class _SupportTabState extends State<_SupportTab> {
   @override
   void initState() {
     super.initState();
+    widget.onRegisterReload?.call(() => _load(silent: true));
     _load();
     _rtSub = context.read<AdminSession>().realtimeEvents.listen((e) {
       if (e['type'] == 'support' && mounted) {
@@ -634,7 +675,7 @@ class _SupportTabState extends State<_SupportTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除会话'),
-        content: Text('强制删除与 ${t['username']} 的全部客服消息？'),
+        content: Text('强制删除与 ${t['username']} 的全部来信？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('删除')),
@@ -654,7 +695,7 @@ class _SupportTabState extends State<_SupportTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('暂无用户发起的客服会话'),
+            const Text('暂无用户来信'),
             TextButton(onPressed: () => _load(), child: const Text('刷新')),
           ],
         ),
@@ -980,11 +1021,26 @@ class _ChatAdminDetailSheetState extends State<_ChatAdminDetailSheet> {
   String _title = '';
   String _type = 'dm';
   List<Map<String, dynamic>> _messages = [];
+  StreamSubscription? _rtSub;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _rtSub = context.read<AdminSession>().realtimeEvents.listen((e) {
+      if (e['type'] == 'chat' && mounted) {
+        final cid = (e['conversation_id'] as num?)?.toInt();
+        if (cid == null || cid == widget.conversationId) {
+          _load();
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _rtSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {

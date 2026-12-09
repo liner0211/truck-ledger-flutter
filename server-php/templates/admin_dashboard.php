@@ -64,6 +64,7 @@
     $ws = is_array($websocket ?? null) ? $websocket : [];
     $wsOk = !empty($ws['ok']);
     $canMsgManage = !empty($admin) && in_array('messages.manage', $admin['permissions'] ?? [], true);
+    $canMsgSupport = !empty($admin) && in_array('messages.support', $admin['permissions'] ?? [], true);
     $canMsgSend = !empty($admin) && in_array('messages.send', $admin['permissions'] ?? [], true);
   ?>
   <header>
@@ -270,18 +271,22 @@
           </div>
         </form>
         <?php endif; ?>
-        <?php if ($canMsgManage): ?>
+        <?php if ($canMsgManage || $canMsgSupport): ?>
         <div class="grid2" style="margin-top:18px">
+          <?php if ($canMsgManage): ?>
           <div>
             <strong>最近站内信</strong>
             <span class="muted" id="inbox-live-hint">（实时）</span>
             <div class="msg-list" id="inbox-live"><p class="muted">加载中…</p></div>
           </div>
+          <?php endif; ?>
+          <?php if ($canMsgSupport): ?>
           <div>
-            <strong>客服会话</strong>
+            <strong>用户来信</strong>
             <span class="muted" id="support-live-hint">（实时）</span>
             <div class="msg-list" id="support-live"><p class="muted">加载中…</p></div>
           </div>
+          <?php endif; ?>
         </div>
         <?php endif; ?>
       </div>
@@ -418,12 +423,46 @@
     </div>
     <?php endif; ?>
 
-    <?php if (!empty($admin) && in_array('admins.manage', $admin['permissions'] ?? [], true)): ?>
+    <?php
+      $canAdminsManage = !empty($admin) && in_array('admins.manage', $admin['permissions'] ?? [], true);
+      $canOpsManage = !empty($admin) && in_array('operators.manage', $admin['permissions'] ?? [], true);
+    ?>
+    <?php if ($canAdminsManage || $canOpsManage): ?>
     <div class="panel">
-      <h2>会计管理员账号</h2>
+      <h2><?= $canAdminsManage ? '运营账号' : '会计账号' ?></h2>
       <div class="panel-body">
-        <p class="muted" style="margin-top:0">会计管理员可管理用户与账本业务数据；控制面、删用户、设备吊销、快照恢复等仅开发者可用。</p>
-        <form method="post" action="/admin/operators/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;align-items:end">
+        <p class="muted" style="margin-top:0">老板可启停/删除会计；开发者可审批注册并管理老板与会计。</p>
+        <?php if ($canAdminsManage && !empty($pending_admins)): ?>
+        <h3>待审核</h3>
+        <table>
+          <thead><tr><th>用户名</th><th>操作</th></tr></thead>
+          <tbody>
+          <?php foreach ($pending_admins as $op): ?>
+            <tr>
+              <td><?= htmlspecialchars($op['username'], ENT_QUOTES, 'UTF-8') ?></td>
+              <td>
+                <form method="post" action="/admin/operators/<?= (int)$op['id'] ?>/approve" style="display:inline">
+                  <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
+                  <input type="hidden" name="role" value="operator">
+                  <button type="submit" class="btn-toggle btn-enable">通过为会计</button>
+                </form>
+                <form method="post" action="/admin/operators/<?= (int)$op['id'] ?>/approve" style="display:inline">
+                  <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
+                  <input type="hidden" name="role" value="boss">
+                  <button type="submit" class="btn-toggle">通过为老板</button>
+                </form>
+                <form method="post" action="/admin/operators/<?= (int)$op['id'] ?>/reject" style="display:inline">
+                  <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
+                  <button type="submit" class="btn-toggle btn-disable">拒绝</button>
+                </form>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+          </tbody>
+        </table>
+        <?php endif; ?>
+        <?php if ($canAdminsManage): ?>
+        <form method="post" action="/admin/operators/create" style="display:flex;gap:8px;flex-wrap:wrap;margin:16px 0;align-items:end">
           <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
           <div>
             <label class="muted">用户名</label><br>
@@ -433,8 +472,16 @@
             <label class="muted">初始密码</label><br>
             <input type="password" name="password" required minlength="6">
           </div>
-          <button type="submit" class="btn-primary">创建会计管理员</button>
+          <div>
+            <label class="muted">角色</label><br>
+            <select name="role">
+              <option value="operator">会计</option>
+              <option value="boss">老板</option>
+            </select>
+          </div>
+          <button type="submit" class="btn-primary">创建</button>
         </form>
+        <?php endif; ?>
         <table>
           <thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
@@ -464,7 +511,7 @@
                     <button type="submit" class="btn-toggle">重置密码</button>
                   </form>
                   <form method="post" action="/admin/operators/<?= (int)$op['id'] ?>/delete" style="display:inline"
-                        onsubmit="return confirm('确定删除会计管理员 <?= htmlspecialchars($op['username'], ENT_QUOTES, 'UTF-8') ?>？');">
+                        onsubmit="return confirm('确定删除 <?= htmlspecialchars($op['username'], ENT_QUOTES, 'UTF-8') ?>？');">
                     <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
                     <button type="submit" class="btn-toggle btn-disable">删除</button>
                   </form>
@@ -483,7 +530,8 @@
   <script>
   (function () {
     var token = <?= json_encode((string)($ws_token ?? ''), JSON_UNESCAPED_UNICODE) ?>;
-    var canManage = <?= $canMsgManage ? 'true' : 'false' ?>;
+    var canManage = <?= ($canMsgManage || $canMsgSupport) ? 'true' : 'false' ?>;
+    var canSupport = <?= $canMsgSupport ? 'true' : 'false' ?>;
     var hdr = document.getElementById('ws-header-status');
     var browserEl = document.getElementById('ws-browser-state');
     var panelDetail = document.getElementById('ws-panel-detail');
@@ -536,7 +584,7 @@
       var el = document.getElementById('support-live');
       if (!el) return;
       if (!items || !items.length) {
-        el.innerHTML = '<p class="muted">暂无客服会话</p>';
+        el.innerHTML = '<p class="muted">暂无用户来信</p>';
         return;
       }
       el.innerHTML = '<ul>' + items.slice(0, 30).map(function (t) {
@@ -563,18 +611,22 @@
 
     function loadLists() {
       if (!canManage || !token) return;
-      api('/api/admin/messages').then(function (d) {
-        renderInbox(d.messages || d || []);
-      }).catch(function () {
-        var el = document.getElementById('inbox-live');
-        if (el) el.innerHTML = '<p class="muted">加载失败</p>';
-      });
-      api('/api/admin/support/threads').then(function (d) {
-        renderSupport(d.threads || d || []);
-      }).catch(function () {
-        var el = document.getElementById('support-live');
-        if (el) el.innerHTML = '<p class="muted">加载失败</p>';
-      });
+      if (document.getElementById('inbox-live')) {
+        api('/api/admin/messages').then(function (d) {
+          renderInbox(d.messages || d || []);
+        }).catch(function () {
+          var el = document.getElementById('inbox-live');
+          if (el) el.innerHTML = '<p class="muted">加载失败</p>';
+        });
+      }
+      if (canSupport && document.getElementById('support-live')) {
+        api('/api/admin/support/threads').then(function (d) {
+          renderSupport(d.threads || d || []);
+        }).catch(function () {
+          var el = document.getElementById('support-live');
+          if (el) el.innerHTML = '<p class="muted">加载失败</p>';
+        });
+      }
       api('/api/admin/ws-status').then(function (d) {
         var w = d.websocket || {};
         if (panelDetail) {

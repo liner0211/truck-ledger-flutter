@@ -26,9 +26,19 @@ class AdminProfile {
   final List<String> permissions;
 
   bool get isSuper => role == 'super';
+  bool get isBoss => role == 'boss';
+  bool get isOperator => role == 'operator';
   bool can(String p) => permissions.contains(p);
-  String get roleLabel =>
-      role == 'super' ? '开发者' : '会计管理员';
+  String get roleLabel {
+    switch (role) {
+      case 'super':
+        return '开发者';
+      case 'boss':
+        return '老板';
+      default:
+        return '会计';
+    }
+  }
 
   factory AdminProfile.fromJson(Map<String, dynamic> m) => AdminProfile(
         id: (m['id'] as num).toInt(),
@@ -262,17 +272,43 @@ class AdminApi {
   Future<void> deleteChatMessage(int id) =>
       _json('DELETE', '/api/admin/chat/messages/$id');
 
-  Future<List<Map<String, dynamic>>> operators() async {
+  Future<({List<Map<String, dynamic>> admins, List<Map<String, dynamic>> pending})>
+      operators() async {
     final m = await _json('GET', '/api/admin/operators');
-    final list = m['admins'] as List? ?? [];
-    return list.map((e) => (e as Map).cast<String, dynamic>()).toList();
+    final list = (m['admins'] as List? ?? [])
+        .map((e) => (e as Map).cast<String, dynamic>())
+        .toList();
+    final pending = (m['pending'] as List? ?? [])
+        .map((e) => (e as Map).cast<String, dynamic>())
+        .toList();
+    return (admins: list, pending: pending);
   }
 
-  Future<void> createOperator(String username, String password) async {
-    await _json('POST', '/api/admin/operators', body: {
+  Future<void> registerAdmin(String username, String password) async {
+    await _json('POST', '/api/admin/register', body: {
       'username': username,
       'password': password,
     });
+  }
+
+  Future<void> createOperator(
+    String username,
+    String password, {
+    String role = 'operator',
+  }) async {
+    await _json('POST', '/api/admin/operators', body: {
+      'username': username,
+      'password': password,
+      'role': role,
+    });
+  }
+
+  Future<void> approveOperator(int id, {required String role}) async {
+    await _json('POST', '/api/admin/operators/$id/approve', body: {'role': role});
+  }
+
+  Future<void> rejectOperator(int id) async {
+    await _json('POST', '/api/admin/operators/$id/reject');
   }
 
   Future<void> setOperatorEnabled(int id, bool enabled) async {

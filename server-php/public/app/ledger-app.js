@@ -14,7 +14,8 @@
     cfg.userId = Number(cfg.userId || 0) || fromUrl;
   }
   const isAdmin = cfg.mode === 'admin';
-  const isOperator = isAdmin && cfg.adminRole === 'operator';
+  // 老板/会计：仅已交账圈次；开发者可见全部
+  const isOperator = isAdmin && cfg.adminRole !== 'super';
   const tripLocked = (r) => !!(r && r.isAudited && r.isReconciled);
 
   function encodeSwiftDate(d) {

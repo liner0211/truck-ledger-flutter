@@ -2,14 +2,37 @@
 declare(strict_types=1);
 
 /**
- * 客服会话：用户 ↔ 指定/任意管理员（双向）。
- * 配置 support_admin_id：>0 时默认指派该管理员；0 表示任意有 messages.manage 的管理员可回复。
+ * 用户 ↔ 开发者会话（原客服）。
+ * 配置 support_admin_id：>0 指派该管理员；0 时默认第一个开发者(super)。
+ * 接待仅限 messages.support（开发者）。
  */
 final class SupportChatService
 {
     public static function designatedAdminId(PDO $pdo): int
     {
-        return max(0, (int)SettingsService::get($pdo, 'support_admin_id', '0'));
+        $configured = max(0, (int)SettingsService::get($pdo, 'support_admin_id', '0'));
+        if ($configured > 0) {
+            return $configured;
+        }
+        return AdminAuthService::primarySuperAdminId($pdo);
+    }
+
+    /** 开发者是否可接待该会话 */
+    public static function adminCanAccess(PDO $pdo, array $admin, int $threadId): bool
+    {
+        if (!AdminAuthService::can($admin, 'messages.support')) {
+            return false;
+        }
+        $designated = self::designatedAdminId($pdo);
+        if ($designated <= 0) {
+            return true;
+        }
+        $thread = self::getThread($pdo, $threadId);
+        if ($thread === null) {
+            return false;
+        }
+        $assigned = $thread['admin_id'] !== null ? (int)$thread['admin_id'] : $designated;
+        return $assigned === (int)($admin['id'] ?? 0) || (string)($admin['role'] ?? '') === AdminAuthService::ROLE_SUPER;
     }
 
     public static function getOrCreateThread(PDO $pdo, int $userId): array

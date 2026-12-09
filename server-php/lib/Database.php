@@ -97,12 +97,16 @@ final class Database
                 username TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT \'operator\',
+                status TEXT NOT NULL DEFAULT \'approved\',
                 is_enabled INTEGER NOT NULL DEFAULT 1,
                 token_version INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 last_login_at INTEGER
             )'
         );
+        self::ensureColumn($pdo, 'admins', 'status', "TEXT NOT NULL DEFAULT 'approved'");
+        // 存量账号视为已通过
+        $pdo->exec("UPDATE admins SET status='approved' WHERE status IS NULL OR status=''");
         self::seedSuperAdmin($pdo, $cfg);
 
         // 管理端 App JWT → 网页 Session 的一次性票据
@@ -316,9 +320,9 @@ final class Database
         }
         $now = (int)(microtime(true) * 1000);
         $pdo->prepare(
-            'INSERT INTO admins (username, password_hash, role, is_enabled, token_version, created_at)
-             VALUES (?,?,?,?,0,?)'
-        )->execute([$username, $hash, 'super', 1, $now]);
+            'INSERT INTO admins (username, password_hash, role, status, is_enabled, token_version, created_at)
+             VALUES (?,?,?,?,?,0,?)'
+        )->execute([$username, $hash, 'super', 'approved', 1, $now]);
     }
 
     private static function ensureColumn(PDO $pdo, string $table, string $column, string $definition): void

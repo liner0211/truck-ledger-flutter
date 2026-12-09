@@ -9,7 +9,7 @@ import '../services/messages_api.dart';
 import '../services/realtime_socket.dart';
 import '../state/auth_controller.dart';
 
-/// 用户 ↔ 管理员客服会话。
+/// 用户 → 开发者消息（原客服通道）。
 class SupportChatScreen extends StatefulWidget {
   const SupportChatScreen({super.key, this.embedded = false});
 
@@ -218,7 +218,7 @@ class _SupportChatScreenState extends State<SupportChatScreen> {
     if (widget.embedded) return content;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('联系管理员'),
+        title: const Text('给开发者发消息'),
         actions: [
           IconButton(onPressed: () => _load(), icon: const Icon(Icons.refresh)),
         ],

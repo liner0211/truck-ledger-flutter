@@ -76,6 +76,7 @@ class _UsersPageState extends State<UsersPage> {
   @override
   Widget build(BuildContext context) {
     final canDelete = context.watch<AdminSession>().admin?.can('users.delete') == true;
+    final canEnable = context.watch<AdminSession>().admin?.can('users.enable') == true;
     final cs = Theme.of(context).colorScheme;
 
     if (_loading && _users.isEmpty) {
@@ -154,14 +155,16 @@ class _UsersPageState extends State<UsersPage> {
                         ),
                         PopupMenuButton<String>(
                           tooltip: '更多',
-                          onSelected: (v) => _onMenu(v, u, id, canDelete),
+                          onSelected: (v) => _onMenu(v, u, id, canDelete, canEnable),
                           itemBuilder: (_) => [
                             const PopupMenuItem(value: 'ops', child: Text('快照与设备')),
                             const PopupMenuItem(value: 'extend', child: Text('延期试用 14 天')),
                             const PopupMenuItem(value: 'convert', child: Text('转正式')),
                             const PopupMenuItem(value: 'kick', child: Text('踢下线')),
-                            const PopupMenuItem(value: 'enable', child: Text('启用')),
-                            const PopupMenuItem(value: 'disable', child: Text('禁用')),
+                            if (canEnable) ...[
+                              const PopupMenuItem(value: 'enable', child: Text('启用')),
+                              const PopupMenuItem(value: 'disable', child: Text('禁用')),
+                            ],
                             const PopupMenuItem(value: 'reset', child: Text('重置密码')),
                             if (canDelete)
                               PopupMenuItem(
@@ -188,7 +191,13 @@ class _UsersPageState extends State<UsersPage> {
     );
   }
 
-  Future<void> _onMenu(String v, Map<String, dynamic> u, int id, bool canDelete) async {
+  Future<void> _onMenu(
+    String v,
+    Map<String, dynamic> u,
+    int id,
+    bool canDelete,
+    bool canEnable,
+  ) async {
     if (v == 'ops') {
       Navigator.push<void>(
         context,
@@ -202,9 +211,9 @@ class _UsersPageState extends State<UsersPage> {
       await _act(id, 'convert');
     } else if (v == 'kick') {
       await _act(id, 'kick');
-    } else if (v == 'disable') {
+    } else if (v == 'disable' && canEnable) {
       await _act(id, 'disable');
-    } else if (v == 'enable') {
+    } else if (v == 'enable' && canEnable) {
       await _act(id, 'enable');
     } else if (v == 'delete' && canDelete) {
       final ok = await showDialog<bool>(

@@ -1,4 +1,4 @@
-# 消息体系：站内信 / 客服 / 私聊 / 群聊
+# 消息体系：站内信 / 给开发者发消息 / 私聊 / 群聊
 
 四通道职责分离；在线走 WebSocket + 本地通知栏，杀进程后靠极光（APNs/厂商通道）。
 
@@ -6,7 +6,7 @@
 flowchart LR
   subgraph channels [四通道]
     Inbox[站内信 Admin到用户]
-    Support[客服 用户到管理员]
+    Support[给开发者发消息]
     DM[私聊 用户到用户]
     Group[群聊 多用户]
   end
@@ -27,26 +27,25 @@ flowchart LR
 
 类型示例：`ops.broadcast`、`account.notify`、`ops.reconcile`、`account.trial_expiring`。
 
-## 2. 客服会话（support / `support_threads`）
+开发者 / 老板 / 会计均可发送与管理站内信（`messages.send` / `messages.manage`）。
 
-| 方向 | 用户 ↔ 管理员（双向聊天） |
-|------|---------------------------|
-| 用户 | 「联系管理员」发起/继续会话、发送消息、看已读 |
-| 管理端 | 会话列表、回复、强制删除整会话或单条 |
-| 指定管理员 | `app_settings.support_admin_id`：`>0` 默认指派；`0` 表示任意有 `messages.manage` 的管理员可接待 |
+## 2. 给开发者发消息（support / `support_threads`）
 
-每用户最多一条客服线程。管理员回复时同时 WS + 极光（若已配置）。
+| 方向 | 用户 ↔ **开发者** |
+|------|-------------------|
+| 用户 | 「我的 → 给开发者发消息」发起/继续会话 |
+| 管理端 | 仅 **开发者** 消息页「用户来信」接待；老板/会计不可见 |
+| 指派 | `support_admin_id`：`>0` 指派该管理员；`0` 时默认第一个 `super` |
+
+每用户最多一条线程。开发者回复时 WS + 极光（若已配置）。权限：`messages.support`。
 
 ## 3. 私聊 / 群聊（chat / `chat_*`）
 
 | 方向 | 用户 ↔ 用户 |
 |------|-------------|
-| 私聊 | `POST /api/chat/dm`，按有序 user 对去重 |
-| 群聊 | `POST /api/chat/groups`，创建者 owner；可邀请成员 |
-| 消息 | `msg_type=text`（本期）；预留 `image` / `audio` / `call_invite`（语音消息与音视频通话后续再做） |
-| 管理端 | 「用户聊天」Tab：只读监管、删消息、解散会话（`messages.manage`） |
-
-表：`chat_conversations`、`chat_members`、`chat_messages`。
+| 私聊 | `POST /api/chat/dm` |
+| 群聊 | `POST /api/chat/groups` |
+| 管理端 | 仅开发者「用户聊天」监管（`messages.chat_moderate`） |
 
 ## 未读角标
 
@@ -55,50 +54,24 @@ flowchart LR
 | `unread` / `support_unread` / `chat_unread_dm` / `chat_unread_group` | `GET /api/messages` |
 | Tab「我的」合计 | 四者之和 |
 | 消息中心「通知」 | 仅站内信 |
-| 「客服」 | 仅客服 |
+| 「我的 → 给开发者发消息」 | support 未读 |
 | 「聊天」 | dm + group |
 
 ## API 摘要
 
 **用户：**  
-- 站内信 / 客服：`GET/POST /api/messages…`、`GET /api/support/thread`、`POST /api/support/messages`  
-- 聊天：`GET /api/chat/peers`、`/conversations`、`POST /api/chat/dm`、`/groups`、消息收发与已读  
+- 站内信：`GET/POST /api/messages…`  
+- 开发者会话：`GET /api/support/thread`、`POST /api/support/messages`  
+- 聊天：`/api/chat/…`
 
 **管理端：**  
-- 站内信 / 客服既有接口  
-- `GET/DELETE /api/admin/chat/conversations…`、`DELETE /api/admin/chat/messages/{id}`  
-
-权限：`messages.send` 发送通知；`messages.manage` 管理/客服/用户聊天监管。
+- 站内信：`messages.send` / `messages.manage`  
+- 用户来信：`messages.support`（仅 super）  
+- 用户聊天监管：`messages.chat_moderate`（仅 super）
 
 ## 实时同步（WebSocket）
 
 App、管理端登录后连接 `wss://域名/ws?token=JWT`。  
 PHP 写库后向本机 `http://127.0.0.1:8765/publish` 发事件（`type`: `inbox` | `support` | `chat`）。
 
-**软件内通知：** 顶部横幅 + 提示音，点击跳转；已读类事件只刷新列表不弹窗。
-
-| 组件 | 说明 |
-|------|------|
-| `server-php/ws/server.js` | Node 枢纽（仅监听 127.0.0.1） |
-| `bash ws/setup_baota_ws.sh` | 装 Node、注入 Nginx `/ws`、systemd |
-| `GET /api/health?deep=1` | `checks.websocket` |
-
-## 系统推送（国内）
-
-国内无 Google Play：**不使用 FCM**。
-
-1. **在线**：WebSocket → `LocalPushService` 系统通知栏 + 点击跳转（司机端与管理端）  
-2. **杀进程**：配置 [极光 JPush](CN_PUSH.md)（`jpush_app_key` / `jpush_master_secret`）  
-
 详见 [`docs/CN_PUSH.md`](CN_PUSH.md)。
-
-### 试用到期推送
-
-```bash
-cd /www/wwwroot/truck.liner0211.online && php bin/notify_trial_expiring.php --days=3
-```
-
-## 服务器启用 WebSocket（部署脚本已自动）
-
-`./one_click_server_deploy.sh` 在 rsync 后执行 `ws/setup_baota_ws.sh`。  
-手动：`cd /www/wwwroot/… && bash ws/setup_baota_ws.sh`

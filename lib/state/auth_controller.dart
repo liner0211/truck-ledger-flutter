@@ -22,6 +22,7 @@ import '../ui/chat_room_screen.dart';
 import '../ui/in_app_notifier.dart';
 import '../ui/message_detail_screen.dart';
 import '../ui/messages_hub_screen.dart';
+import '../ui/support_chat_screen.dart';
 
 class AuthController extends ChangeNotifier {
   static const serverUrlKey = 'TruckLedger.serverUrl';
@@ -373,13 +374,13 @@ class AuthController extends ChangeNotifier {
       if (event != 'message') return;
       if (e['sender_role'] == 'user') return;
       _notifyUser(
-        title: '客服新消息',
-        body: (e['preview'] as String?) ?? '管理员回复了你',
+        title: '开发者回复',
+        body: (e['preview'] as String?) ?? '开发者回复了你',
         payload: 'support',
         onTap: () {
           AppNav.push(
             MaterialPageRoute<void>(
-              builder: (_) => const MessagesHubScreen(initialTab: 1),
+              builder: (_) => const SupportChatScreen(),
             ),
           );
         },
@@ -535,13 +536,13 @@ class AuthController extends ChangeNotifier {
         );
       } else if (_unreadSupport > prevSupport && _unreadSupport > 0) {
         _notifyUser(
-          title: '客服新消息',
-          body: '有 $_unreadSupport 条未读客服消息',
+          title: '开发者回复',
+          body: '有 $_unreadSupport 条未读开发者消息',
           payload: 'support',
           onTap: () {
             AppNav.push(
               MaterialPageRoute<void>(
-                builder: (_) => const MessagesHubScreen(initialTab: 1),
+                builder: (_) => const SupportChatScreen(),
               ),
             );
           },
@@ -550,11 +551,11 @@ class AuthController extends ChangeNotifier {
         _notifyUser(
           title: '聊天未读',
           body: '有 $unreadChat 条聊天未读',
-          payload: 'hub:2',
+          payload: 'hub:1',
           onTap: () {
             AppNav.push(
               MaterialPageRoute<void>(
-                builder: (_) => const MessagesHubScreen(initialTab: 2),
+                builder: (_) => const MessagesHubScreen(initialTab: 1),
               ),
             );
           },

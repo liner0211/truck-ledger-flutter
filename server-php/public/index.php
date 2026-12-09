@@ -597,17 +597,40 @@ if (strpos($uri, '/api/') === 0) {
         $body = readJsonBody();
         $username = (string)($body['username'] ?? '');
         $password = (string)($body['password'] ?? '');
-        $admin = AdminAuthService::verifyLogin($pdo, $username, $password);
-        if ($admin === null) {
-            JsonResponse::error('用户名或密码错误', 401);
+        $result = AdminAuthService::verifyLogin($pdo, $username, $password);
+        if (empty($result['ok']) || !isset($result['admin'])) {
+            JsonResponse::error((string)($result['reason'] ?? '用户名或密码错误'), 401);
         }
+        $admin = $result['admin'];
         JsonResponse::send([
             'access_token' => AdminAuthService::createToken($admin, $cfg),
             'admin' => AdminAuthService::publicAdmin($admin),
         ]);
     }
 
-    if (strpos($uri, '/api/admin/') === 0 && $uri !== '/api/admin/login') {
+    if ($uri === '/api/admin/register' && $method === 'POST') {
+        RateLimitService::assert($cfg, 'admin_register', 10, 3600);
+        $body = readJsonBody();
+        try {
+            $created = AdminAuthService::registerPending(
+                $pdo,
+                (string)($body['username'] ?? ''),
+                (string)($body['password'] ?? '')
+            );
+        } catch (InvalidArgumentException $e) {
+            JsonResponse::error($e->getMessage(), 400);
+        }
+        JsonResponse::send([
+            'ok' => true,
+            'detail' => '已提交申请，请等待开发者审核',
+            'admin' => $created,
+        ]);
+    }
+
+    if (strpos($uri, '/api/admin/') === 0
+        && $uri !== '/api/admin/login'
+        && $uri !== '/api/admin/register'
+    ) {
         $admin = AdminAuthService::requireAdminJwt($pdo, $cfg);
         $adminId = (int)$admin['id'];
 
@@ -864,7 +887,7 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/users/(\d+)/enable$#', $uri, $m) && $method === 'POST') {
-            AdminAuthService::requirePermission($admin, 'users.write');
+            AdminAuthService::requirePermission($admin, 'users.enable');
             $msg = AdminService::setUserEnabled($pdo, (int)$m[1], true);
             if ($msg === null) {
                 JsonResponse::error('用户不存在', 404);
@@ -873,7 +896,7 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/users/(\d+)/disable$#', $uri, $m) && $method === 'POST') {
-            AdminAuthService::requirePermission($admin, 'users.write');
+            AdminAuthService::requirePermission($admin, 'users.enable');
             $msg = AdminService::setUserEnabled($pdo, (int)$m[1], false);
             if ($msg === null) {
                 JsonResponse::error('用户不存在', 404);
@@ -987,16 +1010,19 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if ($uri === '/api/admin/support/threads' && $method === 'GET') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.support');
             JsonResponse::send(['threads' => SupportChatService::listThreadsForAdmin($pdo)]);
         }
 
         if (preg_match('#^/api/admin/support/threads/(\d+)$#', $uri, $m) && $method === 'GET') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.support');
             $tid = (int)$m[1];
             $thread = SupportChatService::getThread($pdo, $tid);
             if ($thread === null) {
                 JsonResponse::error('会话不存在', 404);
+            }
+            if (!SupportChatService::adminCanAccess($pdo, $admin, $tid)) {
+                JsonResponse::error('无权查看该会话', 403);
             }
             SupportChatService::markPeerRead($pdo, $tid, 'admin');
             RealtimeHub::supportUpdated(
@@ -1013,11 +1039,14 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/support/threads/(\d+)/messages$#', $uri, $m) && $method === 'POST') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.support');
             $tid = (int)$m[1];
             $thread = SupportChatService::getThread($pdo, $tid);
             if ($thread === null) {
                 JsonResponse::error('会话不存在', 404);
+            }
+            if (!SupportChatService::adminCanAccess($pdo, $admin, $tid)) {
+                JsonResponse::error('无权回复该会话', 403);
             }
             $body = readJsonBody();
             $text = trim((string)($body['body'] ?? ''));
@@ -1044,7 +1073,7 @@ if (strpos($uri, '/api/') === 0) {
                 $pdo,
                 $cfg,
                 (int)$thread['user_id'],
-                '客服回复',
+                '开发者回复',
                 $text,
                 ['type' => 'support']
             );
@@ -1052,7 +1081,7 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/support/threads/(\d+)$#', $uri, $m) && $method === 'DELETE') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.support');
             $tid = (int)$m[1];
             $thread = SupportChatService::getThread($pdo, $tid);
             if ($thread === null || !SupportChatService::forceDeleteThread($pdo, $tid)) {
@@ -1069,12 +1098,11 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/support/messages/(\d+)$#', $uri, $m) && $method === 'DELETE') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.support');
             $mid = (int)$m[1];
             if (!SupportChatService::forceDeleteMessage($pdo, $mid)) {
                 JsonResponse::error('消息不存在', 404);
             }
-            // 无法廉价取 thread；通知全体管理员刷新即可
             RealtimeHub::publish($cfg, [['role' => 'admin']], [
                 'type' => 'support',
                 'event' => 'message_deleted',
@@ -1084,12 +1112,12 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if ($uri === '/api/admin/chat/conversations' && $method === 'GET') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.chat_moderate');
             JsonResponse::send(['conversations' => ChatService::listForAdmin($pdo)]);
         }
 
         if (preg_match('#^/api/admin/chat/conversations/(\d+)$#', $uri, $m) && $method === 'GET') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.chat_moderate');
             $cid = (int)$m[1];
             $raw = ChatService::rawConversation($pdo, $cid);
             if ($raw === null) {
@@ -1102,7 +1130,7 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/chat/conversations/(\d+)$#', $uri, $m) && $method === 'DELETE') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.chat_moderate');
             $cid = (int)$m[1];
             $members = ChatService::memberUserIds($pdo, $cid);
             if (!ChatService::dissolve($pdo, $cid)) {
@@ -1114,7 +1142,7 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/chat/messages/(\d+)$#', $uri, $m) && $method === 'DELETE') {
-            AdminAuthService::requirePermission($admin, 'messages.manage');
+            AdminAuthService::requirePermission($admin, 'messages.chat_moderate');
             $mid = (int)$m[1];
             $stmt = $pdo->prepare('SELECT conversation_id FROM chat_messages WHERE id=?');
             $stmt->execute([$mid]);
@@ -1129,7 +1157,7 @@ if (strpos($uri, '/api/') === 0) {
 
         // JWT → 网页 Session：管理端打开与后台相同的账本编辑器
         if ($uri === '/api/admin/web-ticket' && $method === 'POST') {
-            AdminAuthService::requirePermission($admin, 'dashboard.read');
+            AdminAuthService::requirePermission($admin, 'users.read');
             $body = readJsonBody();
             $redirect = AdminAuthService::sanitizeAdminRedirect(
                 (string)($body['redirect'] ?? '/admin/dashboard')
@@ -1148,19 +1176,30 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if ($uri === '/api/admin/operators' && $method === 'GET') {
-            AdminAuthService::requirePermission($admin, 'admins.manage');
-            JsonResponse::send(['admins' => AdminAuthService::listAdmins($pdo)]);
+            if (!AdminAuthService::can($admin, 'admins.manage')
+                && !AdminAuthService::can($admin, 'operators.manage')
+            ) {
+                JsonResponse::error('权限不足', 403);
+            }
+            JsonResponse::send([
+                'admins' => AdminAuthService::listAdmins($pdo, $admin),
+                'pending' => AdminAuthService::can($admin, 'admins.manage')
+                    ? AdminAuthService::listPending($pdo)
+                    : [],
+            ]);
         }
 
         if ($uri === '/api/admin/operators' && $method === 'POST') {
             AdminAuthService::requirePermission($admin, 'admins.manage');
             $body = readJsonBody();
+            $role = (string)($body['role'] ?? AdminAuthService::ROLE_OPERATOR);
             try {
                 $created = AdminAuthService::createOperator(
                     $pdo,
                     (string)($body['username'] ?? ''),
                     (string)($body['password'] ?? ''),
-                    $adminId
+                    $adminId,
+                    $role
                 );
             } catch (InvalidArgumentException $e) {
                 JsonResponse::error($e->getMessage(), 400);
@@ -1168,18 +1207,58 @@ if (strpos($uri, '/api/') === 0) {
             JsonResponse::send(['admin' => $created]);
         }
 
-        if (preg_match('#^/api/admin/operators/(\d+)/enable$#', $uri, $m) && $method === 'POST') {
+        if (preg_match('#^/api/admin/operators/(\d+)/approve$#', $uri, $m) && $method === 'POST') {
             AdminAuthService::requirePermission($admin, 'admins.manage');
-            if (!AdminAuthService::setEnabled($pdo, (int)$m[1], true, $adminId)) {
-                JsonResponse::error('管理员不存在', 404);
+            $body = readJsonBody();
+            try {
+                $approved = AdminAuthService::approveAdmin(
+                    $pdo,
+                    (int)$m[1],
+                    (string)($body['role'] ?? AdminAuthService::ROLE_OPERATOR),
+                    $adminId
+                );
+            } catch (InvalidArgumentException $e) {
+                JsonResponse::error($e->getMessage(), 400);
+            }
+            JsonResponse::send(['ok' => true, 'admin' => $approved]);
+        }
+
+        if (preg_match('#^/api/admin/operators/(\d+)/reject$#', $uri, $m) && $method === 'POST') {
+            AdminAuthService::requirePermission($admin, 'admins.manage');
+            try {
+                if (!AdminAuthService::rejectAdmin($pdo, (int)$m[1], $adminId)) {
+                    JsonResponse::error('管理员不存在', 404);
+                }
+            } catch (InvalidArgumentException $e) {
+                JsonResponse::error($e->getMessage(), 400);
+            }
+            JsonResponse::send(['ok' => true]);
+        }
+
+        if (preg_match('#^/api/admin/operators/(\d+)/enable$#', $uri, $m) && $method === 'POST') {
+            if (!AdminAuthService::can($admin, 'admins.manage')
+                && !AdminAuthService::can($admin, 'operators.manage')
+            ) {
+                JsonResponse::error('权限不足', 403);
+            }
+            try {
+                if (!AdminAuthService::setEnabled($pdo, (int)$m[1], true, $admin)) {
+                    JsonResponse::error('管理员不存在', 404);
+                }
+            } catch (InvalidArgumentException $e) {
+                JsonResponse::error($e->getMessage(), 400);
             }
             JsonResponse::send(['ok' => true]);
         }
 
         if (preg_match('#^/api/admin/operators/(\d+)/disable$#', $uri, $m) && $method === 'POST') {
-            AdminAuthService::requirePermission($admin, 'admins.manage');
+            if (!AdminAuthService::can($admin, 'admins.manage')
+                && !AdminAuthService::can($admin, 'operators.manage')
+            ) {
+                JsonResponse::error('权限不足', 403);
+            }
             try {
-                if (!AdminAuthService::setEnabled($pdo, (int)$m[1], false, $adminId)) {
+                if (!AdminAuthService::setEnabled($pdo, (int)$m[1], false, $admin)) {
                     JsonResponse::error('管理员不存在', 404);
                 }
             } catch (InvalidArgumentException $e) {
@@ -1189,10 +1268,14 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/operators/(\d+)/reset-password$#', $uri, $m) && $method === 'POST') {
-            AdminAuthService::requirePermission($admin, 'admins.manage');
+            if (!AdminAuthService::can($admin, 'admins.manage')
+                && !AdminAuthService::can($admin, 'operators.manage')
+            ) {
+                JsonResponse::error('权限不足', 403);
+            }
             $body = readJsonBody();
             try {
-                if (!AdminAuthService::resetPassword($pdo, (int)$m[1], (string)($body['password'] ?? ''), $adminId)) {
+                if (!AdminAuthService::resetPassword($pdo, (int)$m[1], (string)($body['password'] ?? ''), $admin)) {
                     JsonResponse::error('管理员不存在', 404);
                 }
             } catch (InvalidArgumentException $e) {
@@ -1202,15 +1285,19 @@ if (strpos($uri, '/api/') === 0) {
         }
 
         if (preg_match('#^/api/admin/operators/(\d+)$#', $uri, $m) && $method === 'DELETE') {
-            AdminAuthService::requirePermission($admin, 'admins.manage');
+            if (!AdminAuthService::can($admin, 'admins.manage')
+                && !AdminAuthService::can($admin, 'operators.manage')
+            ) {
+                JsonResponse::error('权限不足', 403);
+            }
             try {
-                if (!AdminAuthService::deleteAdmin($pdo, (int)$m[1], $adminId)) {
+                if (!AdminAuthService::deleteAdmin($pdo, (int)$m[1], $admin)) {
                     JsonResponse::error('管理员不存在', 404);
                 }
             } catch (InvalidArgumentException $e) {
                 JsonResponse::error($e->getMessage(), 400);
             }
-            JsonResponse::send(['ok' => true, 'detail' => '已删除会计管理员']);
+            JsonResponse::send(['ok' => true, 'detail' => '已删除账号']);
         }
 
         if (preg_match('#^/api/admin/users/(\d+)/ledger$#', $uri, $m)) {
@@ -1445,10 +1532,36 @@ if ($uri === '/admin/sso' && $method === 'GET') {
 }
 
 if ($uri === '/admin/login' && $method === 'GET') {
+    $err = '';
+    if (isset($_GET['error'])) {
+        $err = match ((string)$_GET['error']) {
+            'pending' => '账号待开发者审核，通过前无法登录',
+            'rejected' => '注册申请已被拒绝',
+            'disabled' => '账号已禁用',
+            default => '用户名或密码错误',
+        };
+    }
     render('admin_login.php', [
-        'error' => isset($_GET['error']) ? '用户名或密码错误' : '',
+        'error' => $err,
+        'message' => (string)($_GET['msg'] ?? ''),
         'default_username' => (string)($cfg['admin_username'] ?? 'liner0211'),
     ]);
+}
+
+if ($uri === '/admin/register' && $method === 'POST') {
+    try {
+        AdminAuthService::registerPending(
+            $pdo,
+            (string)($_POST['username'] ?? ''),
+            (string)($_POST['password'] ?? '')
+        );
+        header('Location: /admin/login?msg=' . urlencode('已提交申请，请等待开发者审核'));
+    } catch (InvalidArgumentException $e) {
+        header('Location: /admin/login?error=1&msg=' . urlencode($e->getMessage()));
+    } catch (Throwable $e) {
+        header('Location: /admin/login?error=1');
+    }
+    exit;
 }
 
 if ($uri === '/admin/login' && $method === 'POST') {
@@ -1488,8 +1601,13 @@ if ($uri === '/admin/dashboard' && $method === 'GET') {
         'csrf' => AdminService::csrfToken(),
         'message' => (string)($_GET['msg'] ?? ''),
         'admin' => $sessionAdmin ? AdminAuthService::publicAdmin($sessionAdmin) : null,
-        'admins' => ($sessionAdmin && AdminAuthService::can($sessionAdmin, 'admins.manage'))
-            ? AdminAuthService::listAdmins($pdo)
+        'admins' => ($sessionAdmin
+            && (AdminAuthService::can($sessionAdmin, 'admins.manage')
+                || AdminAuthService::can($sessionAdmin, 'operators.manage')))
+            ? AdminAuthService::listAdmins($pdo, $sessionAdmin)
+            : [],
+        'pending_admins' => ($sessionAdmin && AdminAuthService::can($sessionAdmin, 'admins.manage'))
+            ? AdminAuthService::listPending($pdo)
             : [],
     ]);
 }
@@ -1575,6 +1693,11 @@ if (preg_match('#^/admin/users/(\d+)/reset-password$#', $uri, $m) && $method ===
 if (preg_match('#^/admin/users/(\d+)/enable$#', $uri, $m) && $method === 'POST') {
     AdminService::requireLogin();
     AdminService::assertCsrf($_POST['csrf'] ?? null);
+    $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
+    if (!AdminAuthService::can($sessionAdmin, 'users.enable')) {
+        header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
+        exit;
+    }
     $msg = AdminService::setUserEnabled($pdo, (int)$m[1], true) ?? '用户不存在';
     header('Location: /admin/dashboard?msg=' . urlencode($msg));
     exit;
@@ -1583,6 +1706,11 @@ if (preg_match('#^/admin/users/(\d+)/enable$#', $uri, $m) && $method === 'POST')
 if (preg_match('#^/admin/users/(\d+)/disable$#', $uri, $m) && $method === 'POST') {
     AdminService::requireLogin();
     AdminService::assertCsrf($_POST['csrf'] ?? null);
+    $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
+    if (!AdminAuthService::can($sessionAdmin, 'users.enable')) {
+        header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
+        exit;
+    }
     $msg = AdminService::setUserEnabled($pdo, (int)$m[1], false) ?? '用户不存在';
     header('Location: /admin/dashboard?msg=' . urlencode($msg));
     exit;
@@ -1651,13 +1779,15 @@ if ($uri === '/admin/operators/create' && $method === 'POST') {
         exit;
     }
     try {
+        $role = (string)($_POST['role'] ?? AdminAuthService::ROLE_OPERATOR);
         AdminAuthService::createOperator(
             $pdo,
             (string)($_POST['username'] ?? ''),
             (string)($_POST['password'] ?? ''),
-            $sessionAdmin ? (int)$sessionAdmin['id'] : null
+            $sessionAdmin ? (int)$sessionAdmin['id'] : null,
+            $role
         );
-        $msg = '已创建会计管理员';
+        $msg = '已创建运营账号';
     } catch (InvalidArgumentException $e) {
         $msg = $e->getMessage();
     } catch (Throwable $e) {
@@ -1667,20 +1797,7 @@ if ($uri === '/admin/operators/create' && $method === 'POST') {
     exit;
 }
 
-if (preg_match('#^/admin/operators/(\d+)/enable$#', $uri, $m) && $method === 'POST') {
-    AdminService::requireLogin();
-    AdminService::assertCsrf($_POST['csrf'] ?? null);
-    $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
-    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')) {
-        header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
-        exit;
-    }
-    AdminAuthService::setEnabled($pdo, (int)$m[1], true, $sessionAdmin ? (int)$sessionAdmin['id'] : null);
-    header('Location: /admin/dashboard?msg=' . urlencode('已启用'));
-    exit;
-}
-
-if (preg_match('#^/admin/operators/(\d+)/disable$#', $uri, $m) && $method === 'POST') {
+if (preg_match('#^/admin/operators/(\d+)/approve$#', $uri, $m) && $method === 'POST') {
     AdminService::requireLogin();
     AdminService::assertCsrf($_POST['csrf'] ?? null);
     $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
@@ -1689,10 +1806,73 @@ if (preg_match('#^/admin/operators/(\d+)/disable$#', $uri, $m) && $method === 'P
         exit;
     }
     try {
-        AdminAuthService::setEnabled($pdo, (int)$m[1], false, $sessionAdmin ? (int)$sessionAdmin['id'] : null);
+        AdminAuthService::approveAdmin(
+            $pdo,
+            (int)$m[1],
+            (string)($_POST['role'] ?? AdminAuthService::ROLE_OPERATOR),
+            $sessionAdmin ? (int)$sessionAdmin['id'] : null
+        );
+        $msg = '已通过申请';
+    } catch (Throwable $e) {
+        $msg = $e instanceof InvalidArgumentException ? $e->getMessage() : '审批失败';
+    }
+    header('Location: /admin/dashboard?msg=' . urlencode($msg));
+    exit;
+}
+
+if (preg_match('#^/admin/operators/(\d+)/reject$#', $uri, $m) && $method === 'POST') {
+    AdminService::requireLogin();
+    AdminService::assertCsrf($_POST['csrf'] ?? null);
+    $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
+    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')) {
+        header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
+        exit;
+    }
+    try {
+        AdminAuthService::rejectAdmin($pdo, (int)$m[1], $sessionAdmin ? (int)$sessionAdmin['id'] : null);
+        $msg = '已拒绝申请';
+    } catch (Throwable $e) {
+        $msg = $e instanceof InvalidArgumentException ? $e->getMessage() : '操作失败';
+    }
+    header('Location: /admin/dashboard?msg=' . urlencode($msg));
+    exit;
+}
+
+if (preg_match('#^/admin/operators/(\d+)/enable$#', $uri, $m) && $method === 'POST') {
+    AdminService::requireLogin();
+    AdminService::assertCsrf($_POST['csrf'] ?? null);
+    $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
+    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')
+        && !AdminAuthService::can($sessionAdmin, 'operators.manage')
+    ) {
+        header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
+        exit;
+    }
+    try {
+        AdminAuthService::setEnabled($pdo, (int)$m[1], true, $sessionAdmin);
+        $msg = '已启用';
+    } catch (Throwable $e) {
+        $msg = $e instanceof InvalidArgumentException ? $e->getMessage() : '操作失败';
+    }
+    header('Location: /admin/dashboard?msg=' . urlencode($msg));
+    exit;
+}
+
+if (preg_match('#^/admin/operators/(\d+)/disable$#', $uri, $m) && $method === 'POST') {
+    AdminService::requireLogin();
+    AdminService::assertCsrf($_POST['csrf'] ?? null);
+    $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
+    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')
+        && !AdminAuthService::can($sessionAdmin, 'operators.manage')
+    ) {
+        header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
+        exit;
+    }
+    try {
+        AdminAuthService::setEnabled($pdo, (int)$m[1], false, $sessionAdmin);
         $msg = '已禁用';
     } catch (Throwable $e) {
-        $msg = '操作失败';
+        $msg = $e instanceof InvalidArgumentException ? $e->getMessage() : '操作失败';
     }
     header('Location: /admin/dashboard?msg=' . urlencode($msg));
     exit;
@@ -1702,7 +1882,9 @@ if (preg_match('#^/admin/operators/(\d+)/reset-password$#', $uri, $m) && $method
     AdminService::requireLogin();
     AdminService::assertCsrf($_POST['csrf'] ?? null);
     $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
-    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')) {
+    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')
+        && !AdminAuthService::can($sessionAdmin, 'operators.manage')
+    ) {
         header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
         exit;
     }
@@ -1711,11 +1893,11 @@ if (preg_match('#^/admin/operators/(\d+)/reset-password$#', $uri, $m) && $method
             $pdo,
             (int)$m[1],
             (string)($_POST['new_password'] ?? ''),
-            $sessionAdmin ? (int)$sessionAdmin['id'] : null
+            $sessionAdmin
         );
         $msg = '已重置运营密码';
     } catch (Throwable $e) {
-        $msg = '重置失败';
+        $msg = $e instanceof InvalidArgumentException ? $e->getMessage() : '重置失败';
     }
     header('Location: /admin/dashboard?msg=' . urlencode($msg));
     exit;
@@ -1725,17 +1907,15 @@ if (preg_match('#^/admin/operators/(\d+)/delete$#', $uri, $m) && $method === 'PO
     AdminService::requireLogin();
     AdminService::assertCsrf($_POST['csrf'] ?? null);
     $sessionAdmin = AdminAuthService::currentSessionAdmin($pdo);
-    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')) {
+    if (!AdminAuthService::can($sessionAdmin, 'admins.manage')
+        && !AdminAuthService::can($sessionAdmin, 'operators.manage')
+    ) {
         header('Location: /admin/dashboard?msg=' . urlencode('权限不足'));
         exit;
     }
     try {
-        AdminAuthService::deleteAdmin(
-            $pdo,
-            (int)$m[1],
-            $sessionAdmin ? (int)$sessionAdmin['id'] : null
-        );
-        $msg = '已删除会计管理员';
+        AdminAuthService::deleteAdmin($pdo, (int)$m[1], $sessionAdmin);
+        $msg = '已删除账号';
     } catch (InvalidArgumentException $e) {
         $msg = $e->getMessage();
     } catch (Throwable $e) {

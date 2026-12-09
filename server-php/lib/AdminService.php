@@ -51,9 +51,9 @@ final class AdminService
     ): bool {
         self::startSession();
         if ($pdo !== null) {
-            $admin = AdminAuthService::verifyLogin($pdo, $username, $password);
-            if ($admin !== null) {
-                AdminAuthService::loginSession($admin);
+            $result = AdminAuthService::verifyLogin($pdo, $username, $password);
+            if (!empty($result['ok']) && isset($result['admin'])) {
+                AdminAuthService::loginSession($result['admin']);
                 return true;
             }
             // 兼容：库中尚无账号时，用 config 密码登录并再尝试种子
@@ -61,9 +61,9 @@ final class AdminService
                 && self::verifyPassword($password, $cfg)
             ) {
                 Database::conn($cfg); // 触发 seed
-                $admin = AdminAuthService::verifyLogin($pdo, $username, $password);
-                if ($admin !== null) {
-                    AdminAuthService::loginSession($admin);
+                $result = AdminAuthService::verifyLogin($pdo, $username, $password);
+                if (!empty($result['ok']) && isset($result['admin'])) {
+                    AdminAuthService::loginSession($result['admin']);
                     return true;
                 }
             }
@@ -461,6 +461,7 @@ final class AdminService
             return null;
         }
         $role = (string)($admin['role'] ?? AdminAuthService::ROLE_OPERATOR);
+        // 老板/会计改账均按 operator 写入规则（需说明等）；仅开发者走 super
         $writer = $role === AdminAuthService::ROLE_SUPER ? 'super' : 'operator';
         return LedgerService::put(
             $pdo,

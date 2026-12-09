@@ -9,8 +9,6 @@ import '../services/messages_api.dart';
 import '../services/realtime_socket.dart';
 import '../state/auth_controller.dart';
 import 'message_detail_screen.dart';
-import 'support_chat_screen.dart';
-
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({super.key, this.embedded = false});
 
@@ -132,7 +130,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
     if (widget.embedded) {
       return Column(
         children: [
-          if (_unread > 0 || true)
+          if (_unread > 0)
             Align(
               alignment: Alignment.centerRight,
               child: Padding(

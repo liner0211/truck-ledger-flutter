@@ -35,8 +35,9 @@
 <body>
   <div class="card">
     <h1>卡车记账 · 管理后台</h1>
-    <p>开发者或会计管理员账号登录</p>
+    <p>开发者 / 老板 / 会计登录；新账号可申请注册待审</p>
     <?php if (!empty($error)): ?><div class="err"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div><?php endif; ?>
+    <?php if (!empty($message)): ?><div class="err" style="color:#2e7d32"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8') ?></div><?php endif; ?>
     <form method="post" action="/admin/login">
       <label for="username">用户名</label>
       <input id="username" name="username" type="text" autocomplete="username"
@@ -44,6 +45,14 @@
       <label for="password">密码</label>
       <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
       <button type="submit">登录</button>
+    </form>
+    <form method="post" action="/admin/register" style="margin-top:20px;padding-top:16px;border-top:1px solid #eee">
+      <p style="margin:0 0 12px;font-size:.85rem;color:#555">申请管理端账号（需开发者审核）</p>
+      <label for="reg_username">用户名</label>
+      <input id="reg_username" name="username" type="text" autocomplete="off" required>
+      <label for="reg_password">密码</label>
+      <input id="reg_password" name="password" type="password" autocomplete="new-password" required>
+      <button type="submit" style="background:#455a64">提交申请</button>
     </form>
     <div class="hint">健康检查：<a href="/api/health">/api/health</a></div>
   </div>
